@@ -5,12 +5,12 @@ import { stopMatch } from './orchestrator';
 import { ensureReaperRunning } from './reaper';
 import { VAULT_START_CENTS } from './reports';
 import { containerTransport } from './targetHttp';
-import { CHECKS, EXPLOIT_IDS, EXPLOIT_PATHS, checkHealth, readVaultBalance, type ExploitId, type Transport } from './exploitChecks';
+import { CHECKS, EXPLOIT_EVIDENCE, EXPLOIT_IDS, EXPLOIT_PATHS, checkHealth, isFailedLogin, readVaultBalance, type ExploitId, type RequestEvidence, type Transport } from './exploitChecks';
 import { endRangeSession, recordRangeEvent, type EndReason, type StopFn } from './lobby';
 export const SCORE_INTERVAL_MS = 5000;
 // Full lockdown: every known exploit check reports blocked on this many consecutive ticks.
 export const LOCKDOWN_TICKS = 3;
-type MatchScore = { checks: Map<ExploitId, boolean>; credited: Set<string>; cursor: number; resetLogged: boolean; lockdownStreak: number };
+type MatchScore = { checks: Map<ExploitId, boolean>; credited: Set<string>; failures: Map<string, number>; cursor: number; resetLogged: boolean; lockdownStreak: number };
 type ScorerGlobal = { timer?: NodeJS.Timeout; state: Map<string, MatchScore>; busy: Set<string> };
 // Shared across route bundles so every route sees the same timer and state.
 const g = globalThis as unknown as { __rangeScorer?: ScorerGlobal };
@@ -22,22 +22,44 @@ export type TickResult =
   | { status: 'ended'; reason: EndReason }
   | { status: 'scored'; vault: number | null; landed: ExploitId[]; blocked: ExploitId[] };
 const defaultStop: StopFn = (id, o) => stopMatch(id, o);
-type ProxyRow = { rowid: number; user_id: string; details: string };
-function newProxyRows(sessionId: string, after: number): ProxyRow[] {
+type Attempt = { userId: string; req: string; ev: RequestEvidence; priorFailures: number };
+type AuditRow = { rowid: number; action: string; user_id: string | null; details: string };
+// Red players' requests reach the target two ways: the platform attack console (RANGE_PROXY_REQUEST rows, logged with the
+// player) and their own shell (target access-log lines whose src is that player's shell IP on the match network).
+function shellOwners(sessionId: string): Map<string, string> {
+  const rows = getDb().prepare("SELECT user_id, details FROM audit_logs WHERE action = 'RANGE_SHELL_STARTED' AND instr(details, ?) = 1 AND user_id IS NOT NULL ORDER BY rowid ASC")
+    .all(`[range:${sessionId}:RED]`) as Array<{ user_id: string; details: string }>;
+  const owners = new Map<string, string>();
+  for (const r of rows) {
+    const ip = /\bip=(\S+)/.exec(r.details)?.[1];
+    if (ip !== undefined) owners.set(ip, r.user_id);
+  }
+  return owners;
+}
+function newRows(sessionId: string, after: number): AuditRow[] {
   return getDb().prepare(`
-    SELECT rowid AS rowid, user_id, details FROM audit_logs
-    WHERE action = 'RANGE_PROXY_REQUEST' AND rowid > ? AND instr(details, ?) = 1 ORDER BY rowid ASC LIMIT 500
-  `).all(after, `[range:${sessionId}:RED]`) as unknown as ProxyRow[];
+    SELECT rowid AS rowid, action, user_id, details FROM audit_logs
+    WHERE action IN ('RANGE_PROXY_REQUEST', 'RANGE_ACCESS_LOG') AND rowid > ? AND instr(details, ?) = 1 ORDER BY rowid ASC LIMIT 500
+  `).all(after, `[range:${sessionId}:`) as unknown as AuditRow[];
+}
+const decode = (v: string | undefined) => { try { return decodeURIComponent(v ?? ''); } catch { return v ?? ''; } };
+// Proxy rows are "[tag] METHOD /path -> status [u=<username>]"; access rows are "[tag] ACCESS METHOD /path status src=<ip> ... [u=..] [auth=bearer]".
+function parseRow(r: AuditRow, owners: Map<string, string>): { userId: string; req: string; ev: RequestEvidence } | null {
+  if (r.action === 'RANGE_PROXY_REQUEST') {
+    const m = /\] (GET|POST) (\S+) -> (\d{3})(?: u=(\S*))?/.exec(r.details);
+    return m === null || r.user_id === null ? null : { userId: r.user_id, req: `${m[1]} ${m[2]}`, ev: { method: m[1], path: m[2], status: Number(m[3]), username: decode(m[4]), bearer: false } };
+  }
+  const m = /\] ACCESS (GET|POST) (\S+) (\d{3})(.*)$/.exec(r.details);
+  if (m === null) return null;
+  const kv = new Map(Array.from(m[4].matchAll(/(\w+)=(\S*)/g), (x) => [x[1], x[2]] as [string, string]));
+  const userId = owners.get(decode(kv.get('src')));
+  if (userId === undefined) return null; // not from a Red shell (platform proxy traffic is counted from its own rows)
+  return { userId, req: `${m[1]} ${m[2]}`, ev: { method: m[1], path: m[2], status: Number(m[3]), username: decode(kv.get('u')), bearer: kv.get('auth') === 'bearer' } };
 }
 function latestPatcher(sessionId: string): string | undefined {
   const r = getDb().prepare("SELECT user_id FROM audit_logs WHERE action = 'RANGE_PATCH_APPLIED' AND instr(details, ?) = 1 ORDER BY rowid DESC LIMIT 1")
     .get(`[range:${sessionId}:BLUE]`) as { user_id: string } | undefined;
   return r?.user_id;
-}
-// Proxy rows are logged as "[tag] METHOD /path -> status".
-function parseProxy(details: string): { req: string; status: number } | null {
-  const m = /\] (GET|POST) (\S+) -> (\d{3})/.exec(details);
-  return m ? { req: `${m[1]} ${m[2]}`, status: Number(m[3]) } : null;
 }
 export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise<TickResult> {
   const stop = deps.stop ?? defaultStop;
@@ -51,7 +73,7 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
   const t = (deps.transport ?? containerTransport)(rtm.container_id);
   // A target that is down or restarting is not "blocked": skip the tick.
   if (!(await checkHealth(t).catch(() => false))) return { status: 'unhealthy' };
-  const state = scorer.state.get(sessionId) ?? { checks: new Map<ExploitId, boolean>(), credited: new Set<string>(), cursor: 0, resetLogged: false, lockdownStreak: 0 };
+  const state = scorer.state.get(sessionId) ?? { checks: new Map<ExploitId, boolean>(), credited: new Set<string>(), failures: new Map<string, number>(), cursor: 0, resetLogged: false, lockdownStreak: 0 };
   scorer.state.set(sessionId, state);
   let vault = await readVaultBalance(t).catch(() => null);
   if (vault !== null) {
@@ -69,12 +91,20 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
       updateRangeMatch(rtm.id, { vault_balance_cents: vault });
     }
   }
-  const rows = newProxyRows(sessionId, state.cursor);
+  const rows = newRows(sessionId, state.cursor);
   if (rows.length > 0) state.cursor = rows[rows.length - 1].rowid;
+  const owners = shellOwners(sessionId);
+  const attempts: Attempt[] = [];
+  for (const r of rows) {
+    const p = parseRow(r, owners);
+    if (p === null) continue;
+    attempts.push({ ...p, priorFailures: state.failures.get(p.userId) ?? 0 });
+    if (isFailedLogin(p.ev)) state.failures.set(p.userId, (state.failures.get(p.userId) ?? 0) + 1);
+  }
   if (vault === 0) {
     // Boss exploit: credit the Red player whose last proxied request went to the vault endpoint.
-    const sweeper = [...rows].reverse().find((r) => /\] POST \/internal\/admin\/vault /.test(r.details));
-    recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_LANDED', userId: sweeper?.user_id, details: 'exploit=vault-sweep probe: vault balance read 0 from target' });
+    const sweeper = [...attempts].reverse().find((a) => /^POST \/internal\/admin\/vault/.test(a.req));
+    recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_LANDED', userId: sweeper?.userId, details: 'exploit=vault-sweep probe: vault balance read 0 from target' });
     await endRangeSession(sessionId, 'vault-zero', stop);
     scorer.state.delete(sessionId);
     return { status: 'ended', reason: 'vault-zero' };
@@ -92,13 +122,12 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
     state.checks.set(id, result.landed);
     if (result.landed) {
       landed.push(id);
-      // A player is credited once per exploit, when a proxied request of theirs hit it while the probe confirms it is open.
-      for (const row of rows) {
-        const p = parseProxy(row.details);
-        const key = `${row.user_id}:${id}`;
-        if (p === null || p.status >= 300 || state.credited.has(key) || !EXPLOIT_PATHS[id].test(p.req)) continue;
+      // A player is credited once per exploit, when a request of theirs (attack console or own shell) showed the technique while the probe confirms it is open.
+      for (const a of attempts) {
+        const key = `${a.userId}:${id}`;
+        if (a.ev.status >= 300 || state.credited.has(key) || !EXPLOIT_PATHS[id].test(a.req) || !EXPLOIT_EVIDENCE[id](a.ev, a.priorFailures)) continue;
         state.credited.add(key);
-        recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_LANDED', userId: row.user_id, details: `exploit=${id} probe: ${result.detail}` });
+        recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_LANDED', userId: a.userId, details: `exploit=${id} probe: ${result.detail}` });
       }
     } else {
       blocked.push(id);

@@ -63,7 +63,7 @@ test('a real match runs from queue pairing to boss-exploit end and leaves nothin
     // Red attacks through the same request path the proxy route uses, and the proxy row is logged the same way.
     const attack = async (method: 'GET' | 'POST', path: string, body?: unknown, cookie?: string) => {
       const r = await http.requestTarget(cid, { method, path, body, cookie });
-      lobby.recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: `${method} ${path} -> ${r.status}` });
+      lobby.recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: `${method} ${path} -> ${r.status}${path === '/login' && body ? ` u=${encodeURIComponent(String((body as { username?: string }).username))}` : ''}` });
       return r;
     };
     const login = await attack('POST', '/login', { username: "alex' --", password: 'x' });

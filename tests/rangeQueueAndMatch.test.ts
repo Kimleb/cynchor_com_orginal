@@ -132,13 +132,14 @@ test('scorer reads the vault, credits the Red player, records BLOCKED after a pa
   assert.deepEqual(await scoreTick(sessionId, deps), { status: 'unhealthy' }, 'a down target is not scored');
   assert.equal(getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action.startsWith('RANGE_EXPLOIT')).length, 0);
   state.healthy = true;
-  recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: 'POST /login -> 200' });
+  // Evidence-based credit: five failed logins precede an injected-username success.
+  for (let i = 0; i < 5; i++) recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: 'POST /login -> 400 u=guest' });
+  recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: "POST /login -> 200 u=alex'%20--" });
   state.vault = 49_000_000;
   const t1 = await scoreTick(sessionId, deps);
   assert.equal(t1.status === 'scored' && t1.vault === 49_000_000 && t1.landed.length === 7, true);
   assert.equal(getRangeMatch(sessionId)?.vault_balance_cents, 49_000_000);
-  // The one proxied "POST /login -> 200" row matches both sqli-login and login-bruteforce's path pattern,
-  // and both checks genuinely land against this fake target, so the player is credited for both.
+  // The injected-username success is sqli-login evidence, and after five failures it is also brute-force evidence.
   const landed = getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED');
   assert.equal(landed.length, 2);
   assert.ok(landed.some((e) => e.details.includes('exploit=sqli-login')));
@@ -164,6 +165,25 @@ test('scorer reads the vault, credits the Red player, records BLOCKED after a pa
   assert.match(summary.details, new RegExp(`mvp_blue=${blue.users[0]}\\(1\\)`));
   assert.equal((getDb().prepare('SELECT status AS s FROM match_sessions WHERE id = ?').get(sessionId) as { s: string }).s, 'ENDED');
   assert.deepEqual(await scoreTick(sessionId, deps), { status: 'inactive' });
+});
+test('scorer credits exploits run from a Red shell by shell IP, and only with request-level evidence', async () => {
+  const { red, sessionId } = pair();
+  runRange(sessionId);
+  const state = { vault: 50_000_000, patched: false, healthy: true };
+  const deps = { transport: () => fakeTarget(state), stop: stopStub([]) };
+  recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_SHELL_STARTED', userId: red.users[0], details: 'ip=10.7.7.7' });
+  const access = (d: string) => recordRangeEvent({ matchId: sessionId, scope: 'BLUE', action: 'RANGE_ACCESS_LOG', details: d });
+  access('ACCESS POST /login 200 src=10.7.7.8 u=alex%27%20--'); // not a Red shell: ignored
+  access('ACCESS POST /login 200 src=10.7.7.7 u=guest'); // plain login: no evidence of sqli or brute force
+  access('ACCESS GET /account/3 200 src=10.7.7.7'); // plain read: no bearer token, so no jwt credit
+  await scoreTick(sessionId, deps);
+  const credited = () => getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED');
+  assert.equal(credited().some((e) => /exploit=(sqli-login|login-bruteforce|jwt-alg-none) /.test(e.details)), false);
+  access('ACCESS POST /login 200 src=10.7.7.7 u=alex%27%20--');
+  access('ACCESS GET /account/3 200 src=10.7.7.7 auth=bearer');
+  await scoreTick(sessionId, deps);
+  const ids = credited().map((e) => /exploit=(\S+)/.exec(e.details)?.[1]);
+  assert.ok(ids.includes('sqli-login') && ids.includes('jwt-alg-none'), ids.join());
 });
 test('scorer ends a match whose timeout has passed', async () => {
   const { sessionId } = pair();

@@ -27,10 +27,9 @@ function redeem(ticket: string | null): Ticket | null {
   return t !== undefined && t.expires > Date.now() ? t : null;
 }
 // Turns raw keystrokes into completed command lines (handles backspace, strips escape sequences).
-// Known limit: this reconstructs commands from the keystrokes the client actually sent, not from the shell's own
-// history. History recall (e.g. an up-arrow or Ctrl-R match) or multi-key tab completion can land here as a run of
-// escape sequences with no printable text, so the resulting audit line is incomplete or empty even though bash did
-// run a full command. See range-target/README.md's acceptance checklist for this as a documented, accepted limit.
+// This only sees what the client typed, so history recall (up-arrow, Ctrl-R) and tab completion are invisible to it.
+// Those are covered by the shell-side hook (range-target-shell/cynchor-audit.sh, see AuditOscFilter below), which
+// reports what bash actually ran.
 export class CommandLineBuffer {
   private buf = '';
   feed(data: string): string[] {
@@ -50,6 +49,39 @@ export class CommandLineBuffer {
     return lines;
   }
 }
+// Shell-side audit channel. The shell's PROMPT_COMMAND prints `ESC ] 7777 ; cynchor-cmd ; <base64 command> BEL` after
+// each command. This filter removes those sequences from the terminal output and returns the decoded commands.
+const OSC_START = '\x1b]7777;cynchor-cmd;';
+const OSC_END = '\x07';
+export class AuditOscFilter {
+  private carry = '';
+  push(chunk: string): { text: string; commands: string[] } {
+    let data = this.carry + chunk;
+    this.carry = '';
+    let text = '';
+    const commands: string[] = [];
+    for (;;) {
+      const i = data.indexOf(OSC_START);
+      if (i < 0) break;
+      const end = data.indexOf(OSC_END, i + OSC_START.length);
+      if (end < 0) { // sequence split across chunks: hold it back (bounded)
+        if (data.length - i > 8192) { text += data.slice(0, i + OSC_START.length); data = data.slice(i + OSC_START.length); continue; }
+        text += data.slice(0, i);
+        this.carry = data.slice(i);
+        return { text, commands };
+      }
+      text += data.slice(0, i);
+      const cmd = Buffer.from(data.slice(i + OSC_START.length, end), 'base64').toString('utf8').trim();
+      if (cmd !== '') commands.push(cmd);
+      data = data.slice(end + 1);
+    }
+    // Hold back a trailing partial start marker.
+    for (let k = Math.min(OSC_START.length - 1, data.length); k > 0; k--) {
+      if (OSC_START.startsWith(data.slice(data.length - k))) { this.carry = data.slice(data.length - k); data = data.slice(0, data.length - k); break; }
+    }
+    return { text: text + data, commands };
+  }
+}
 export type ShellSession = { write: (data: string) => void; resize: (cols: number, rows: number) => void; close: () => void };
 // Opens a bash PTY in the player's shell container; every completed input line is audited as RANGE_SHELL_COMMAND.
 export async function openShellSession(
@@ -63,6 +95,9 @@ export async function openShellSession(
   if (info === null || !info.State.Running) throw new Error('shell container is no longer running');
   const exec = await docker.execTty(t.containerId, ['/bin/bash', '-l'], { user: 'hacker', env: ['TERM=xterm-256color', 'HOME=/home/hacker'], cols: 100, rows: 30 });
   const lines = new CommandLineBuffer();
+  const osc = new AuditOscFilter();
+  // Keystroke-derived lines already audited; a shell-side report of the same line is not recorded twice.
+  const typed: string[] = [];
   let closed = false;
   const finish = () => {
     if (closed) return;
@@ -70,13 +105,23 @@ export async function openShellSession(
     exec.socket.destroy();
     onClose();
   };
-  exec.socket.on('data', (d: Buffer) => onData(d));
+  exec.socket.on('data', (d: Buffer) => {
+    const out = osc.push(d.toString('utf8'));
+    for (const cmd of out.commands) {
+      const k = typed.indexOf(cmd);
+      if (k >= 0) { typed.splice(k, 1); continue; }
+      recordRangeEvent({ matchId: t.matchId, scope: 'RED', action: 'RANGE_SHELL_COMMAND', userId: t.userId, details: cmd.slice(0, MAX_COMMAND_CHARS) });
+    }
+    if (out.text !== '') onData(Buffer.from(out.text, 'utf8'));
+  });
   exec.socket.on('close', finish);
   exec.socket.on('error', finish);
   return {
     write(data) {
       if (closed) return;
       for (const line of lines.feed(data)) {
+        typed.push(line.slice(0, MAX_COMMAND_CHARS));
+        if (typed.length > 50) typed.shift();
         recordRangeEvent({ matchId: t.matchId, scope: 'RED', action: 'RANGE_SHELL_COMMAND', userId: t.userId, details: line.slice(0, MAX_COMMAND_CHARS) });
       }
       exec.socket.write(data);

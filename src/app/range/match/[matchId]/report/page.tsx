@@ -48,6 +48,13 @@ export default function ReportPage({ params }: { params: Promise<{ matchId: stri
             <div><span className="text-[#38BDF8]">Blue:</span> {report.mvp.blue ? `${report.mvp.blue.name} (${report.mvp.blue.count} patches)` : 'none'}</div>
           </div>
         </div>
+        <div className="bg-surface border border-border rounded-xl p-4 text-xs space-y-1" data-testid="player-stages">
+          <div className="text-muted uppercase tracking-wider">Red pentest stages reached (from shell commands)</div>
+          {report.playerStages.length === 0 && <div className="text-muted">No shell commands were logged.</div>}
+          {report.playerStages.map((p) => (
+            <div key={p.name}><b>{p.name}</b> <span className="text-muted">({p.commands} commands)</span>: {p.stages.length === 0 ? 'no recognised stage' : p.stages.map((s) => `${s.stage} x${s.commands}`).join(', ')}</div>
+          ))}
+        </div>
         <div className="bg-[#0A0A0D] border border-border rounded-xl p-4 font-mono text-[11px] space-y-1" data-testid="timeline">
           <div className="text-muted uppercase tracking-wider text-xs mb-2">Timeline</div>
           {report.timeline.map((e) => (

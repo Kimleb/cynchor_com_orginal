@@ -99,7 +99,7 @@ class Detectors:
             if len(recent) == IDOR_RUN and any(all(b - a == d for a, b in zip(recent, recent[1:])) for d in (1, -1)):
                 self._emit(out, 'idor_probe', src, t, f'sequential account ids {recent} requested via GET /account/<id>')
 
-        if path.startswith('/internal/') or path == '/internal' or path.startswith('/admin'):
+        if path == '/internal/admin' or path.startswith('/internal/admin/') or path == '/admin' or path.startswith('/admin/'):
             self._emit(out, 'hidden_admin_access', src, t, f'{method} {path} -> {status}')
         return out
 

@@ -42,16 +42,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ mat
       }
       payload = body.body;
     }
+    // Evidence for the scorer: only the login username is logged, never passwords or other body fields.
+    const uTag = path.split('?')[0] === '/login' && payload !== null && typeof payload === 'object' && typeof (payload as { username?: unknown }).username === 'string'
+      ? ` u=${encodeURIComponent((payload as { username: string }).username.slice(0, 100))}` : '';
     const cookie = typeof body.cookie === 'string' && /^fc_sid=[a-f0-9]{1,64}$/.test(body.cookie) ? body.cookie : undefined;
     ensureScorerRunning();
     let result;
     try {
       result = await requestTarget(range.container_id, { method, path, body: payload, cookie });
     } catch {
-      recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> 502` });
+      recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> 502${uTag}` });
       return NextResponse.json({ success: false, error: 'The target did not answer (it may be restarting).' }, { status: 502 });
     }
-    recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> ${result.status}` });
+    recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> ${result.status}${uTag}` });
     const setCookie = result.setCookie[0]?.split(';')[0] ?? null;
     return NextResponse.json({ success: true, status: result.status, contentType: result.contentType, body: result.body, cookie: setCookie });
   } catch (err: unknown) {

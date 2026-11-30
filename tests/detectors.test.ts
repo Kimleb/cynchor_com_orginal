@@ -45,7 +45,7 @@ test('sequential account ids raise idor_probe, repeated or scattered ids do not'
 });
 test('requests to hidden admin and internal paths raise hidden_admin_access', () => {
   assert.deepEqual(patterns(['ACCESS GET /internal/admin/vault 200 src=d']), ['hidden_admin_access']);
-  assert.deepEqual(patterns(['ACCESS GET /internal/api/health-detailed 200 src=e']), ['hidden_admin_access']);
+  assert.deepEqual(patterns(['ACCESS GET /internal/api/health-detailed 200 src=e']), []);
 });
 test('platform scorer probes (probe=1) are ignored, and timestamp prefixes are accepted', () => {
   assert.deepEqual(run(["ACCESS POST /login 200 src=127.0.0.1 u=%27%20OR%201%3D1%20-- probe=1", 'ACCESS GET /internal/admin/vault 200 src=127.0.0.1 probe=1']), []);

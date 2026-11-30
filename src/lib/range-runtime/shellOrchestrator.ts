@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as docker from './dockerClient';
 import { getActiveRangeMatch } from '@/lib/db';
+import { recordRangeEvent } from './lobby';
 import { RANGE_LABEL, LIMITS } from './orchestrator';
 export const SHELL_LABEL = 'cynchor.range.shell';
 export const SHELL_IMAGE_TAG = 'cynchor-range-shell:1';
@@ -80,5 +81,9 @@ async function createShell(matchId: string, userId: string): Promise<string> {
     await docker.removeContainer(id).catch(() => {});
     throw new Error('match ended while the shell was starting');
   }
+  // Record the shell's address on the match network so the scorer can attribute target access-log lines (src=<ip>) to this player.
+  const info = await docker.inspectContainer(id).catch(() => null);
+  const ip = info?.NetworkSettings.Networks[net]?.IPAddress;
+  if (ip) recordRangeEvent({ matchId, scope: 'RED', action: 'RANGE_SHELL_STARTED', userId, details: `ip=${ip}` });
   return id;
 }

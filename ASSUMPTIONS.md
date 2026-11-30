@@ -216,3 +216,11 @@ Append assumptions made during the red-blue-range work below.
     Ran: `rm -rf .next`; `npm test` -> 71/71; `npm run test:range-target` -> 34/34; `npm run build` -> succeeded;
     `git diff --stat 3a00cf2b..HEAD` shows no `src/lib/session.ts`, `src/middleware.ts`, login/demo-login pages, or
     marketing-page changes.
+
+## Gate-final iteration 2 (S1-S6)
+- Shell attribution: the shell orchestrator records RANGE_SHELL_STARTED (ip=<shell IP on the match network>); the scorer maps target access-log `src=` to that player. Access rows come from the capped RANGE_ACCESS_LOG feed (50/pump), so a flood of requests in one pump can delay credit.
+- Target access log `src` is now the socket address only (X-Forwarded-For is ignored for logging; the deliberately weak login rate limit still keys on it, as designed).
+- Credit requires request evidence: sqli = injected-looking login username on a 200; jwt-alg-none = Bearer header on a 200 (attack-console proxy cannot send one, so only shell traffic earns it); login-bruteforce = a 200 login after >=5 failed logins by that player. Proxy audit rows now include the login username (never the password).
+- hidden_admin_access narrowed to /internal/admin* and /admin*; /internal/api/* recon routes no longer alert.
+- Command audit: shell-side PROMPT_COMMAND hook (OSC 7777, base64) supplements keystroke logging; duplicates of a typed line are skipped. A player can unset the hook in their own shell; keystroke logging remains.
+- Stage classification is regex-based on tool name and flags (reports.ts classifyCommand); unrecognised commands count toward the total only.

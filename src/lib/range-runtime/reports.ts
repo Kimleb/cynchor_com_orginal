@@ -29,7 +29,23 @@ function mvpView(raw: string | null): { name: string; count: number } | null {
 
 export type TimelineEvent = { id: number; action: string; scope: string; user: string | null; details: string; at: string };
 
+export const PENTEST_STAGES = ['recon', 'scanning', 'vulnerability-discovery', 'exploitation', 'post-exploitation'] as const;
+export type PentestStage = (typeof PENTEST_STAGES)[number];
+// First matching rule wins. Rules key on the tool and the flags/targets that show what the command is for.
+const STAGE_RULES: Array<[PentestStage, RegExp]> = [
+  ['post-exploitation', /\/internal\/admin\/vault|\/transfer\b|--os-shell|--file-(?:read|write)/i],
+  ['exploitation', /\bhydra\b|\bsqlmap\b[^|;&]*--(?:dump|passwords|os-shell|sql-shell|users|dbs|tables|current-db)|\bAuthorization:\s*Bearer\b|\balg["':\s]*none\b|\bUNION\b|'\s*(?:or\s|--)|%27/i],
+  ['vulnerability-discovery', /\bsqlmap\b|\bnikto\b|\bnmap\b[^|;&]*--script|\/account\/\d+|\bwfuzz\b/i],
+  ['scanning', /\b(?:gobuster|ffuf|dirb|dirsearch)\b|\bnmap\b[^|;&]*(?:-s[VCST]|-A\b|-p\S*|--top-ports)|\bnc\b[^|;&]*-z|\bnetcat\b[^|;&]*-z/i],
+  ['recon', /\bnmap\b|\b(?:ping|dig|nslookup|host|arp|ifconfig)\b|\bip\s+(?:a|addr|route|neigh)\b|\bcurl\b|\bwget\b/i],
+];
+export function classifyCommand(cmd: string): PentestStage | null {
+  for (const [stage, re] of STAGE_RULES) if (re.test(cmd)) return stage;
+  return null;
+}
+export type PlayerStages = { name: string; commands: number; stages: Array<{ stage: PentestStage; commands: number }> };
 export type MatchReport = {
+  playerStages: PlayerStages[];
   matchId: string;
   redTeam: string | null;
   blueTeam: string | null;
@@ -79,7 +95,27 @@ export function buildReport(matchId: string): MatchReport | null {
   `).all(`[range:${matchId}:`) as Array<{ action: string; n: number }>;
   const counts = new Map(countRow.map((r) => [r.action, r.n]));
   const count = (a: string) => counts.get(a) ?? 0;
+  // Per Red player: which pentest stages their logged shell commands reached. Own query so the timeline cap cannot hide commands.
+  const cmdRows = db.prepare(`
+    SELECT COALESCE(u.name, 'unknown') AS name, a.details AS details
+    FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+    WHERE instr(a.details, ?) = 1 AND a.action = 'RANGE_SHELL_COMMAND' ORDER BY a.rowid ASC
+  `).all(`[range:${matchId}:`) as Array<{ name: string; details: string }>;
+  const byPlayer = new Map<string, { commands: number; stages: Map<PentestStage, number> }>();
+  for (const r of cmdRows) {
+    const e = byPlayer.get(r.name) ?? { commands: 0, stages: new Map<PentestStage, number>() };
+    e.commands += 1;
+    const stage = classifyCommand(r.details.replace(/^\[range:[^:\]]+:(?:RED|BLUE|ALL)\]\s*/, ''));
+    if (stage !== null) e.stages.set(stage, (e.stages.get(stage) ?? 0) + 1);
+    byPlayer.set(r.name, e);
+  }
+  const playerStages: PlayerStages[] = Array.from(byPlayer, ([name, e]) => ({
+    name,
+    commands: e.commands,
+    stages: PENTEST_STAGES.filter((s) => e.stages.has(s)).map((s) => ({ stage: s, commands: e.stages.get(s) ?? 0 })),
+  })).sort((a, b) => a.name.localeCompare(b.name));
   return {
+    playerStages,
     matchId,
     redTeam: ms.red_name,
     blueTeam: ms.blue_name,
