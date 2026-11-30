@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AuditOscFilter, SessionRecorder, MAX_RECORDING_BYTES } from '../src/lib/range-runtime/shellBridge';
+import { AuditOscFilter, SessionRecorder, MAX_RECORDING_BYTES, pruneRecordings } from '../src/lib/range-runtime/shellBridge';
 import { classifyCommand } from '../src/lib/range-runtime/reports';
 const osc = (cmd: string) => `\x1b]7777;cynchor-cmd;${Buffer.from(cmd).toString('base64')}\x07`;
 test('AuditOscFilter strips shell-side command reports from the output and decodes them', () => {
@@ -80,6 +80,36 @@ test('SessionRecorder stores raw input and output verbatim, owner-only, and stop
     assert.throws(() => fs.closeSync(fs.openSync(r.file, 'wx')), /EEXIST/, 'recording files are created exclusively (never overwritten)');
   } finally {
     delete process.env.RANGE_SESSION_LOG_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+test('recordings are pruned oldest-first to the quota, and a recording still being written is never deleted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-prune-'));
+  process.env.RANGE_SESSION_LOG_DIR = dir;
+  process.env.RANGE_SESSION_QUOTA_BYTES = String(5000);
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const f = path.join(dir, `match_old${i}__aaaaaaaaaaaa__${i}-000000.cast`);
+      fs.writeFileSync(f, 'x'.repeat(2000));
+      fs.utimesSync(f, new Date(1_000_000 + i * 1000), new Date(1_000_000 + i * 1000)); // old0 is the oldest
+      old.push(f);
+    }
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'y'.repeat(10_000)); // not a recording: untouched
+    const live = new SessionRecorder('match_live', 'user_1', 100, 30); // constructing prunes first: 8000 B -> must drop to <= 5000
+    assert.deepEqual(old.map((f) => fs.existsSync(f)), [false, false, true, true], 'the two oldest finished recordings were deleted, newer ones kept');
+    assert.ok(fs.existsSync(path.join(dir, 'notes.txt')));
+    assert.ok(fs.existsSync(live.file));
+    // quota 0: everything finished goes, but the live recording survives while open
+    assert.equal(pruneRecordings(dir, 0).length, 2);
+    assert.ok(fs.existsSync(live.file), 'active recording is never pruned');
+    live.close();
+    assert.deepEqual(pruneRecordings(dir, 0), [live.file], 'once closed it is eligible');
+    assert.ok(!fs.existsSync(live.file));
+    assert.deepEqual(pruneRecordings(path.join(dir, 'missing'), 0), []);
+  } finally {
+    delete process.env.RANGE_SESSION_LOG_DIR;
+    delete process.env.RANGE_SESSION_QUOTA_BYTES;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -52,7 +52,7 @@ export default function ReportPage({ params }: { params: Promise<{ matchId: stri
           <div className="text-muted uppercase tracking-wider">Red pentest stages reached (from shell commands)</div>
           {report.playerStages.length === 0 && <div className="text-muted">No shell commands were logged.</div>}
           {report.playerStages.map((p) => (
-            <div key={p.name}><b>{p.name}</b> <span className="text-muted">({p.commands} commands)</span>: {p.stages.length === 0 ? 'no recognised stage' : p.stages.map((s) => `${s.stage} x${s.commands}`).join(', ')}</div>
+            <div key={p.name}><b>{p.name}</b> <span className="text-muted">({p.commands} commands)</span>: {p.stages.length === 0 ? 'no recognised stage' : p.stages.map((s) => `${s.stage} x${s.commands}`).join(', ')}{p.truncatedSessions > 0 && <span className="text-coral" data-testid="truncated-warning"> Audit incomplete: {p.truncatedSessions} shell session{p.truncatedSessions === 1 ? '' : 's'} exceeded the recording size cap, so later activity in {p.truncatedSessions === 1 ? 'it was' : 'them was'} not recorded.</span>}</div>
           ))}
         </div>
         <div className="bg-[#0A0A0D] border border-border rounded-xl p-4 font-mono text-[11px] space-y-1" data-testid="timeline">

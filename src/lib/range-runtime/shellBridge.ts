@@ -44,6 +44,36 @@ function redeem(ticket: string | null): Ticket | null {
 // and the audit row naming the file, and a process crash can lose the last unflushed bytes only if the OS does.
 export const MAX_RECORDING_BYTES = 8 * 1024 * 1024;
 export const recordingDir = () => process.env.RANGE_SESSION_LOG_DIR || path.join(process.cwd(), 'data', 'range-sessions');
+// Retention: total size of recordingDir() is bounded by RANGE_SESSION_QUOTA_BYTES (default 512 MiB). Before each new
+// recording is opened, the oldest finished .cast files (by mtime) are deleted until the directory fits. Files of
+// sessions still being recorded by this process are never deleted. Audit rows naming a deleted file stay (append-only).
+export const DEFAULT_SESSION_QUOTA_BYTES = 512 * 1024 * 1024;
+export const sessionQuotaBytes = () => {
+  const n = Number.parseInt(process.env.RANGE_SESSION_QUOTA_BYTES ?? '', 10);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_SESSION_QUOTA_BYTES;
+};
+const gl = globalThis as unknown as { __rangeActiveRecordings?: Set<string> };
+const activeRecordings: Set<string> = (gl.__rangeActiveRecordings ??= new Set());
+// Returns the files it deleted.
+export function pruneRecordings(dir = recordingDir(), quota = sessionQuotaBytes()): string[] {
+  let entries: Array<{ file: string; size: number; mtime: number }>;
+  try {
+    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.cast')).map((f) => {
+      const full = path.join(dir, f);
+      const st = fs.statSync(full);
+      return { file: full, size: st.size, mtime: st.mtimeMs };
+    });
+  } catch {
+    return []; // directory missing: nothing to prune
+  }
+  let total = entries.reduce((a, e) => a + e.size, 0);
+  const removed: string[] = [];
+  for (const e of entries.filter((x) => !activeRecordings.has(x.file)).sort((a, b) => a.mtime - b.mtime || a.file.localeCompare(b.file))) {
+    if (total <= quota) break;
+    try { fs.rmSync(e.file); total -= e.size; removed.push(e.file); } catch { /* keep going */ }
+  }
+  return removed;
+}
 export class SessionRecorder {
   readonly file: string;
   bytesIn = 0;
@@ -55,13 +85,15 @@ export class SessionRecorder {
   private truncatedKinds = { i: false, o: false };
   private readonly decoder = new StringDecoder('utf8');
   private readonly started = Date.now();
-  constructor(matchId: string, userId: string, cols: number, rows: number) {
+  constructor(matchId: string, userId: string, cols: number, rows: number, private readonly onTruncated?: (kind: 'input' | 'output') => void) {
     const dir = recordingDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    pruneRecordings(dir);
     const safe = (x: string) => x.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
     const who = crypto.createHash('sha256').update(userId).digest('hex').slice(0, 12);
     this.file = path.join(dir, `${safe(matchId)}__${who}__${this.started}-${crypto.randomBytes(3).toString('hex')}.cast`);
     this.fd = fs.openSync(this.file, 'wx', 0o600);
+    activeRecordings.add(this.file);
     this.append(JSON.stringify({ version: 2, width: cols, height: rows, timestamp: Math.floor(this.started / 1000), env: { TERM: 'xterm-256color' } }) + '\n', 'h');
   }
   // Input and output have separate budgets of MAX_RECORDING_BYTES each: a player who floods output cannot push later
@@ -76,6 +108,7 @@ export class SessionRecorder {
             this.truncatedKinds[kind] = true;
             this.truncated = true;
             fs.writeSync(this.fd, JSON.stringify([(Date.now() - this.started) / 1000, 'x', `recording truncated: ${kind === 'i' ? 'input' : 'output'} size cap reached`]) + '\n');
+            try { this.onTruncated?.(kind === 'i' ? 'input' : 'output'); } catch { /* alerting must never break recording */ }
           }
           return;
         }
@@ -99,7 +132,19 @@ export class SessionRecorder {
     if (this.fd === null) return;
     fs.closeSync(this.fd);
     this.fd = null;
+    activeRecordings.delete(this.file);
   }
+}
+// A recorder whose budget exhaustion is surfaced to Blue as an alert (the same RANGE_ALERT_RAISED row the Python
+// detectors produce, so it shows in the Blue AlertPanel and can be acknowledged) and, via the close row's truncated=1,
+// in the after-action report. No player name in the Blue-visible row.
+export function newAuditedRecorder(matchId: string, userId: string, cols: number, rows: number): SessionRecorder {
+  return new SessionRecorder(matchId, userId, cols, rows, (kind) => {
+    recordRangeEvent({
+      matchId, scope: 'BLUE', action: 'RANGE_ALERT_RAISED',
+      details: `recording-truncated: a Red shell session exhausted its ${kind} recording budget; ${kind === 'input' ? 'later keystrokes' : 'later output'} in that session are not recorded`,
+    });
+  });
 }
 // Turns raw keystrokes into completed command lines (handles backspace, strips escape sequences).
 // This only sees what the client typed, so history recall (up-arrow, Ctrl-R) and tab completion are invisible to it.
@@ -157,6 +202,9 @@ export class AuditOscFilter {
     return { text: text + data, commands };
   }
 }
+export function recordSessionClosed(matchId: string, userId: string, rec: SessionRecorder): void {
+  recordRangeEvent({ matchId, scope: 'RED', action: 'RANGE_SHELL_SESSION_CLOSED', userId, details: `file=${path.basename(rec.file)} bytes_in=${rec.bytesIn} bytes_out=${rec.bytesOut} truncated=${rec.truncated ? 1 : 0}` });
+}
 export type ShellSession = { write: (data: string) => void; resize: (cols: number, rows: number) => void; close: () => void };
 // Opens a bash PTY in the player's shell container; every completed input line is audited as RANGE_SHELL_COMMAND.
 export async function openShellSession(
@@ -171,7 +219,7 @@ export async function openShellSession(
   const exec = await docker.execTty(t.containerId, ['/bin/bash', '-l'], { user: 'hacker', env: ['TERM=xterm-256color', 'HOME=/home/hacker'], cols: 100, rows: 30 });
   let rec: SessionRecorder;
   try {
-    rec = new SessionRecorder(t.matchId, t.userId, 100, 30);
+    rec = newAuditedRecorder(t.matchId, t.userId, 100, 30);
   } catch (e) {
     exec.socket.destroy(); // never hand out a shell that cannot be recorded
     throw e;
@@ -186,7 +234,7 @@ export async function openShellSession(
     if (closed) return;
     closed = true;
     rec.close();
-    recordRangeEvent({ matchId: t.matchId, scope: 'RED', action: 'RANGE_SHELL_SESSION_CLOSED', userId: t.userId, details: `file=${path.basename(rec.file)} bytes_in=${rec.bytesIn} bytes_out=${rec.bytesOut} truncated=${rec.truncated ? 1 : 0}` });
+    recordSessionClosed(t.matchId, t.userId, rec);
     exec.socket.destroy();
     onClose();
   };

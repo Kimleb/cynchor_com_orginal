@@ -43,7 +43,7 @@ export function classifyCommand(cmd: string): PentestStage | null {
   for (const [stage, re] of STAGE_RULES) if (re.test(cmd)) return stage;
   return null;
 }
-export type PlayerStages = { name: string; commands: number; stages: Array<{ stage: PentestStage; commands: number }> };
+export type PlayerStages = { name: string; commands: number; truncatedSessions: number; stages: Array<{ stage: PentestStage; commands: number }> };
 export type MatchReport = {
   playerStages: PlayerStages[];
   matchId: string;
@@ -101,17 +101,29 @@ export function buildReport(matchId: string): MatchReport | null {
     FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
     WHERE instr(a.details, ?) = 1 AND a.action = 'RANGE_SHELL_COMMAND' ORDER BY a.rowid ASC
   `).all(`[range:${matchId}:`) as Array<{ name: string; details: string }>;
-  const byPlayer = new Map<string, { commands: number; stages: Map<PentestStage, number> }>();
+  const byPlayer = new Map<string, { commands: number; truncatedSessions: number; stages: Map<PentestStage, number> }>();
+  const entry = (name: string) => byPlayer.get(name) ?? { commands: 0, truncatedSessions: 0, stages: new Map<PentestStage, number>() };
   for (const r of cmdRows) {
-    const e = byPlayer.get(r.name) ?? { commands: 0, stages: new Map<PentestStage, number>() };
+    const e = entry(r.name);
     e.commands += 1;
     const stage = classifyCommand(r.details.replace(/^\[range:[^:\]]+:(?:RED|BLUE|ALL)\]\s*/, ''));
     if (stage !== null) e.stages.set(stage, (e.stages.get(stage) ?? 0) + 1);
     byPlayer.set(r.name, e);
   }
+  // Sessions whose raw recording hit its size cap (close row truncated=1): that player's audit trail is incomplete, so the report says so.
+  const closeRows = db.prepare(`
+    SELECT COALESCE(u.username, 'unknown') AS name FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+    WHERE instr(a.details, ?) = 1 AND a.action = 'RANGE_SHELL_SESSION_CLOSED' AND instr(a.details, ' truncated=1') > 0
+  `).all(`[range:${matchId}:`) as Array<{ name: string }>;
+  for (const r of closeRows) {
+    const e = entry(r.name);
+    e.truncatedSessions += 1;
+    byPlayer.set(r.name, e);
+  }
   const playerStages: PlayerStages[] = Array.from(byPlayer, ([name, e]) => ({
     name,
     commands: e.commands,
+    truncatedSessions: e.truncatedSessions,
     stages: PENTEST_STAGES.filter((s) => e.stages.has(s)).map((s) => ({ stage: s, commands: e.stages.get(s) ?? 0 })),
   })).sort((a, b) => a.name.localeCompare(b.name));
   return {
