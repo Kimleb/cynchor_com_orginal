@@ -79,7 +79,11 @@ test('labelled Docker objects not owned by an active row are removed, owned ones
   const m = running({ ageMs: REAPER_GRACE_MS + 5000, timeoutInMs: 600_000 });
   const removed: string[] = [];
   const d = deps([m.rowId], []);
-  d.listByLabel = async () => ({ containers: [`c_${m.rowId}`, 'orphan-c'], networks: [`n_${m.rowId}`, 'orphan-n'] });
+  // Label-aware like the engine: a per-match label lists only that match's containers (target and Red shell).
+  d.listByLabel = async (label) =>
+    label === `cynchor.range.match=${m.rowId}`
+      ? { containers: [`c_${m.rowId}`, `shell_${m.rowId}`], networks: [] }
+      : { containers: [`c_${m.rowId}`, `shell_${m.rowId}`, 'orphan-c'], networks: [`n_${m.rowId}`, 'orphan-n'] };
   d.removeContainer = async (id) => { removed.push(id); };
   d.removeNetwork = async (id) => { removed.push(id); };
   const r = await reapOrphans(d);

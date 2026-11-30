@@ -86,7 +86,15 @@ async function pumpLogs(rangeId: string): Promise<void> {
   }
 }
 
-async function teardown(containerId: string | null, networkId: string | null): Promise<void> {
+async function teardown(containerId: string | null, networkId: string | null, rowId?: string): Promise<void> {
+  // Every container labelled with this match (Red shells) goes first: a network cannot be removed while one is attached.
+  if (rowId) {
+    const found = await docker.listByLabel(`cynchor.range.match=${rowId}`).catch(() => ({ containers: [] as string[], networks: [] as string[] }));
+    for (const id of found.containers.filter((c) => c !== containerId)) {
+      await docker.stopContainer(id, 1).catch(() => {});
+      await docker.removeContainer(id).catch(() => {});
+    }
+  }
   if (containerId) {
     await docker.stopContainer(containerId, 2).catch(() => {});
     await docker.removeContainer(containerId).catch(() => {});
@@ -104,7 +112,7 @@ async function destroy(row: RangeMatchRow, finalStatus: 'ENDED' | 'TIMEOUT' | 'K
   }
   // Claim the transition first so only one caller (stop, kill, timeout) records it.
   const claimed = endRangeMatch(row.id, finalStatus, userId, details);
-  await teardown(row.container_id ?? l?.containerId ?? null, row.network_id ?? l?.networkId ?? null);
+  await teardown(row.container_id ?? l?.containerId ?? null, row.network_id ?? l?.networkId ?? null, row.id);
   return claimed;
 }
 

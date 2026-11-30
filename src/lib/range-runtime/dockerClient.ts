@@ -188,3 +188,45 @@ export async function listByLabel(label: string): Promise<{ containers: string[]
   const n = await json<Array<{ Id: string }>>('GET', `/networks?filters=${f}`);
   return { containers: c.map((x) => x.Id), networks: n.map((x) => x.Id) };
 }
+export type TtyExec = { execId: string; socket: import('node:stream').Duplex; resize: (cols: number, rows: number) => Promise<void> };
+// Interactive exec with a TTY: the engine hijacks the HTTP connection (Upgrade: tcp), after which the socket is a raw
+// duplex byte stream (no stdout/stderr framing because Tty is true). The caller owns the socket and must destroy it.
+export async function execTty(id: string, cmd: string[], opts: { user?: string; env?: string[]; cols?: number; rows?: number } = {}): Promise<TtyExec> {
+  const created = await json<{ Id: string }>('POST', `/containers/${id}/exec`, {
+    Cmd: cmd, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: true, User: opts.user, Env: opts.env,
+  });
+  const payload = Buffer.from(JSON.stringify({ Detach: false, Tty: true }));
+  const socket = await new Promise<import('node:stream').Duplex>((resolve, reject) => {
+    const reqOpts = {
+      method: 'POST',
+      path: `/${API_VERSION}/exec/${created.Id}/start`,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length, Connection: 'Upgrade', Upgrade: 'tcp' },
+      ...('socketPath' in endpoint ? { socketPath: endpoint.socketPath } : { host: endpoint.host, port: endpoint.port }),
+    };
+    const lib = 'tls' in endpoint && endpoint.tls ? https : http;
+    const req = lib.request(reqOpts);
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error('docker exec attach timed out')));
+    req.on('upgrade', (_res, sock, head) => {
+      req.setTimeout(0);
+      sock.setTimeout(0);
+      if (head.length > 0) sock.unshift(head);
+      resolve(sock);
+    });
+    // Anything but a 101 upgrade means the engine refused to hand over the stream.
+    req.on('response', (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => reject(new DockerError(res.statusCode || 0, `exec attach -> ${res.statusCode}: ${Buffer.concat(chunks).toString().slice(0, 200)}`)));
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+  const resize = async (cols: number, rows: number) => {
+    const c = Math.max(1, Math.min(500, Math.floor(cols)));
+    const r = Math.max(1, Math.min(200, Math.floor(rows)));
+    await request('POST', `/exec/${created.Id}/resize?h=${r}&w=${c}`).catch(() => {});
+  };
+  if (opts.cols && opts.rows) await resize(opts.cols, opts.rows);
+  return { execId: created.Id, socket, resize };
+}

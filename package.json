@@ -6,9 +6,10 @@
     "node": "24.x"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --import tsx server.ts",
     "build": "next build",
-    "start": "next start",
+    "start": "NODE_ENV=production node --import tsx server.ts",
+    "lint": "next lint",
     "create-operator": "node --env-file=.env.local --import tsx scripts/create-operator.ts",
     "test": "rm -f .test.sqlite* && CYNCHOR_DB_PATH=.test.sqlite IP_HASH_SALT=test-only-salt SESSION_SECRET=test-only-secret-0123456789abcdef0123 node --import tsx --test --test-concurrency=1 tests/*.test.ts tests/auth/*.test.ts",
     "test:range-target": "npm --prefix range-target install --no-audit --no-fund && node --import tsx --test --test-concurrency=1 tests/range-target/*.test.ts"
@@ -23,6 +24,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^2.5.4",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -30,6 +32,7 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.14",

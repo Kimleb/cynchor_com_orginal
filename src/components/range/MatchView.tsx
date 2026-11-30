@@ -6,6 +6,7 @@ import { RangeFeed } from './RangeFeed';
 import { VaultMeter } from './VaultMeter';
 import { AttackConsole } from './AttackConsole';
 import { PatchConsole } from './PatchConsole';
+import { ShellTerminal } from './ShellTerminal';
 
 // Side is resolved on the server from team membership and passed in; the client never chooses it.
 export function MatchView({ matchId, side, sources }: { matchId: string; side: 'RED' | 'BLUE'; sources: Record<string, string> }) {
@@ -24,7 +25,7 @@ export function MatchView({ matchId, side, sources }: { matchId: string; side: '
         )}
         <div className="grid lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 space-y-4">
-            {side === 'RED' ? <AttackConsole matchId={matchId} disabled={ended} /> : <PatchConsole matchId={matchId} initial={sources} disabled={ended} />}
+            {side === 'RED' ? <><ShellTerminal matchId={matchId} disabled={ended} /><AttackConsole matchId={matchId} disabled={ended} /></> : <PatchConsole matchId={matchId} initial={sources} disabled={ended} />}
           </div>
           <div className="space-y-4">
             <VaultMeter vault={vault} />

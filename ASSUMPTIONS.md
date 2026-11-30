@@ -148,3 +148,24 @@ Append assumptions made during the red-blue-range work below.
     forging an `alg:none` or weak-secret-signed JWT exactly; T1552 covers finding/stealing *existing* stored
     credentials (config files, GPP, bash history), not forging new ones. T1110.001 Brute Force: Password Guessing
     was verified the same way for the login rate-limit weakness.
+18. **FEAT-002 WebSocket bridge uses a tiny custom server (`server.ts`), and `dev`/`start` now run it** (`node --import tsx server.ts`).
+    Next route handlers cannot upgrade sockets. A `src/pages/api` hook was tried first and abandoned: merely having a
+    `src/pages` dir makes Next type `useSearchParams()` as nullable, which breaks the build of the untouchable
+    `demo/login` page. `server.ts` only calls `attachShellWebSocket(server)` and otherwise delegates to Next. `tsx`
+    (already a devDependency) loads it; `ws` + `@types/ws` were added as direct dependencies (`ws` was already installed transitively).
+19. **Auth for the shell WebSocket is ticket-based.** `POST /api/range/[matchId]/shell` does the full
+    `getCurrentUser()` + `getMatchAccess(...).side === 'RED'` check (same as the proxy route), lazily starts the
+    caller's shell, and returns a single-use 30 s ticket. The WS upgrade on `/api/range-shell-ws` accepts nothing
+    else (no ticket, reused, expired or wrong `Origin` -> 401). `session.ts` was not touched. Tickets live in a
+    `globalThis` map so the Next bundle and the tsx-loaded server share them.
+20. **Shell image uses pip for `requests`/`scapy`/`sqlmap`** (not apk `py3-requests`): `python:3.12-alpine` has its own
+    `/usr/local` interpreter that cannot see apk's system site-packages. Also added `bind-tools` and `iproute2` for
+    DNS/route checks. Non-root user `hacker` (uid 1000). Shell limits: 256 MiB RAM, 0.5 CPU, 256 PIDs (target has 128;
+    nmap/hydra need threads), 64 MiB tmpfs for `/home/hacker` and `/tmp`.
+21. **Teardown removes every container labelled `cynchor.range.match=<row id>`** before the target and network
+    (`teardown()` in orchestrator.ts), and `reapOrphans()` treats containers carrying an active row's match label as
+    owned (otherwise the sweep would kill live shells, which only carry the shared `cynchor.range` label). If that
+    ownership lookup fails the sweep is skipped for the round. `tests/rangeReaper.test.ts` mock became label-aware for this.
+22. **Command audit is line-based**: input is buffered per session (backspace/escape sequences handled), each
+    completed line is recorded as `RANGE_SHELL_COMMAND` (RED scope, max 500 chars). Interactive full-screen programs
+    (nano) produce no command lines beyond the one that launched them.
