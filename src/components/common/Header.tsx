@@ -7,9 +7,23 @@ import { Logo } from '../brand/Logo';
 import { Badge } from './Badge';
 import { Menu, X, ShieldCheck } from 'lucide-react';
 
+const DASHBOARD_PREFIXES = [
+  '/demo/dashboard',
+  '/demo/ranges',
+  '/demo/team',
+  '/demo/fintech',
+  '/demo/match-history',
+  '/demo/leaderboard',
+  '/demo/settings',
+];
+
 export function Header() {
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  if (DASHBOARD_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return null;
+  }
 
   const navLinks = [
     { label: 'Product', href: '/product' },

@@ -1,10 +1,17 @@
-import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/guards';
-import { membership } from '@/lib/team-rules';
-import TeamRoster from '../team/TeamRoster';
+import { getShellProps } from '@/lib/dashboard-shell-props';
+import { DashboardShell } from '@/components/dashboard/DashboardShell';
+import { HomeDashboard } from '@/components/dashboard/HomeDashboard';
+
+export const dynamic = 'force-dynamic';
 
 export default async function DashboardPage() {
   const user = await requireUser({ profile: true });
-  if (await membership(user.id)) redirect('/demo/fintech');
-  return <TeamRoster />;
+  const { summary, shellProps } = getShellProps(user);
+
+  return (
+    <DashboardShell {...shellProps}>
+      <HomeDashboard summary={summary} />
+    </DashboardShell>
+  );
 }
