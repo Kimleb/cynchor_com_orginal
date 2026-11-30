@@ -3,6 +3,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { RULES_VERSION } from '../../src/lib/demo-team';
 process.env.CYNCHOR_DB_PATH = '.test.sqlite.range.alerts';
 process.env.IP_HASH_SALT ??= 'test-only-salt';
 type Orch = typeof import('../../src/lib/range-runtime/orchestrator');
@@ -29,7 +30,7 @@ after(async () => {
   for (const n of left.networks) await dock.removeNetwork(n).catch(() => {});
 });
 function seedTeam(side: 'RED' | 'BLUE') {
-  const db = dbm.getDb();
+  const db = dbm.openLocalDatabase();
   const id = `alert_${side}_${Date.now()}`;
   const now = new Date().toISOString();
   db.prepare("INSERT INTO teams (id, name, side, leader_id, is_complete, status, created_at) VALUES (?, ?, ?, 'x', 1, 'RECRUITING', ?)").run(id, id, side, now);
@@ -37,6 +38,7 @@ function seedTeam(side: 'RED' | 'BLUE') {
     const uid = `${id}_u${i}`;
     db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid, uid, now);
     db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid}`, id, uid, now);
+    db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid}`, now, uid, RULES_VERSION);
     return uid;
   });
   return { id, users };
@@ -52,7 +54,7 @@ async function waitFor<T>(fn: () => T | undefined | false, ms: number): Promise<
   }
 }
 test('real attack traffic raises Blue alerts, scorer probes do not, and acknowledgement is logged', { timeout: 600_000 }, async () => {
-  dbm.getDb().prepare("DELETE FROM matchmaking_queue WHERE status = 'WAITING'").run();
+  dbm.openLocalDatabase().prepare("DELETE FROM matchmaking_queue WHERE status = 'WAITING'").run();
   const red = seedTeam('RED');
   const blue = seedTeam('BLUE');
   lobby.joinRangeQueue(red.users[0], red.id, 2);
@@ -89,7 +91,7 @@ test('real attack traffic raises Blue alerts, scorer probes do not, and acknowle
     assert.deepEqual(lobby.acknowledgeAlert(sessionId, blue.users[0], alertId), { kind: 'already' });
     assert.deepEqual(lobby.acknowledgeAlert('sess_other', blue.users[0], alerts[1].rowid), { kind: 'not_found' });
     const ack = blueFeed(sessionId).find((e) => e.action === 'RANGE_ALERT_ACKNOWLEDGED');
-    assert.ok(ack && ack.details.includes(`alert #${alertId}:`) && ack.userName === 'P0' && ack.at);
+    assert.ok(ack && ack.details.includes(`alert #${alertId}:`) && ack.userName === blue.users[0] && ack.at);
   } finally {
     await orch.stopMatch(sessionId, { reason: 'KILLED', details: 'test cleanup' });
   }

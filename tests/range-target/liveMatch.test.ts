@@ -3,6 +3,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { RULES_VERSION } from '../../src/lib/demo-team';
 process.env.CYNCHOR_DB_PATH = '.test.sqlite.range.live';
 process.env.IP_HASH_SALT ??= 'test-only-salt';
 type Orch = typeof import('../../src/lib/range-runtime/orchestrator');
@@ -35,6 +36,7 @@ function seedTeam(side: 'RED' | 'BLUE') {
     const uid = `${id}_u${i}`;
     db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid, uid, now);
     db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid}`, id, uid, now);
+    db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid}`, now, uid, RULES_VERSION);
     return uid;
   });
   return { id, users };
