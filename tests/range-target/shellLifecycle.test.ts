@@ -88,6 +88,53 @@ test('typed commands are bridged over a ticketed WebSocket and audited as RED RA
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+test('the bridge records the raw session server-side even when the player defeats the in-shell audit', { timeout: 120_000 }, async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'range-rec-'));
+  process.env.RANGE_SESSION_LOG_DIR = dir;
+  const { WebSocket } = await import('ws');
+  const server = http.createServer((_q, r) => r.end('next'));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  bridge.attachShellWebSocket(server);
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const ticket = bridge.issueShellTicket(M, 'red_player_2', shellId);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${bridge.SHELL_WS_PATH}?ticket=${ticket}`);
+    let seen = '';
+    ws.on('message', (d) => { seen += d.toString(); });
+    await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+    await new Promise((r) => setTimeout(r, 1500));
+    // Defeat the shell-side hook and history, hide echo, and use escape-sequence tricks; none of it touches the bridge.
+    const send = async (x: string) => { ws.send(x); await new Promise((r) => setTimeout(r, 400)); };
+    await send('unset PROMPT_COMMAND; set +o history; HISTFILE=/dev/null\r');
+    await send('stty -echo\r');
+    await send('echo hidden-$((6*7))\r');
+    await send('\x1b[A\r'); // history recall: the keystroke parser sees no command text for this
+    await send('echo forged; printf "\\033]7777;cynchor-cmd;%s\\007" "$(printf rm-everything | base64)"\r');
+    for (let i = 0; i < 40 && !seen.includes('hidden-42'); i++) await new Promise((r) => setTimeout(r, 250));
+    ws.close();
+    for (let i = 0; i < 40 && !fs.readdirSync(dir).some((f) => f.endsWith('.cast') && fs.readFileSync(path.join(dir, f), 'utf8').includes('hidden-42')); i++) await new Promise((r) => setTimeout(r, 250));
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.cast'));
+    assert.equal(files.length, 1, 'one recording for the session');
+    const full = path.join(dir, files[0]);
+    assert.equal(fs.statSync(full).mode & 0o777, 0o600, 'recording is owner-only');
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+    const lines = fs.readFileSync(full, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines[0].version, 2);
+    const inputs = lines.slice(1).filter((e) => e[1] === 'i').map((e) => e[2]).join('');
+    const outputs = lines.slice(1).filter((e) => e[1] === 'o').map((e) => e[2]).join('');
+    for (const typed of ['unset PROMPT_COMMAND', 'stty -echo', 'echo hidden-$((6*7))', '\x1b[A\r', 'printf rm-everything']) assert.ok(inputs.includes(typed), `raw input contains ${JSON.stringify(typed)}`);
+    assert.ok(outputs.includes('hidden-42'), 'raw output contains the result of the command run with echo off');
+    assert.ok(outputs.includes('\x1b]7777;cynchor-cmd;'), 'raw output keeps the forged marker that the audit filter strips');
+    const rows = dbm.openLocalDatabase().prepare("SELECT details FROM audit_logs WHERE action IN ('RANGE_SHELL_SESSION_RECORDED','RANGE_SHELL_SESSION_CLOSED') ORDER BY rowid").all() as Array<{ details: string }>;
+    assert.ok(rows.some((r) => r.details.includes(`file=${files[0]}`) && r.details.includes('RED')), 'recording file named in the audit log');
+    assert.ok(rows.some((r) => /bytes_in=\d+ bytes_out=\d+ truncated=0/.test(r.details)));
+  } finally {
+    delete process.env.RANGE_SESSION_LOG_DIR;
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
 test('command line buffer handles backspace and escape sequences', async () => {
   const { CommandLineBuffer } = await import('../../src/lib/range-runtime/shellBridge');
   const b = new CommandLineBuffer();

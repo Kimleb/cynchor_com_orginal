@@ -1,6 +1,8 @@
 // WebSocket <-> docker exec PTY bridge. Authentication happens in the app-router ticket route (getCurrentUser +
 // getMatchAccess, side RED); this module only honours single-use, short-lived tickets minted there.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -26,10 +28,71 @@ function redeem(ticket: string | null): Ticket | null {
   tickets.delete(ticket); // single use
   return t !== undefined && t.expires > Date.now() ? t : null;
 }
+// Server-side session recording (asciicast v2, one JSON event per line) written by THIS process, outside the player's
+// container: every byte the player sends to the PTY ('i') and every byte the PTY sends back ('o') is appended before any
+// filtering, so nothing the player does inside the shell (unset PROMPT_COMMAND, disabling history, forged OSC markers,
+// stty -echo, escape sequences, `bash --norc`, history recall, tab completion) can keep it out of the record.
+// Residual gaps, exactly: (1) a recording is raw bytes, not parsed commands, so reading it needs a replay/human; the
+// structured RANGE_SHELL_COMMAND rows below stay best-effort. (2) Output past MAX_RECORDING_BYTES is dropped and input
+// past it too; the file ends with an 'x' event saying so and the close audit row reports truncated=1. (3) Anything the
+// player does without going through this WebSocket (nothing else reaches the container) is not covered; their traffic
+// to the target is still in the target's own access log. (4) If the recording cannot be written (disk full) the session is ended, not run unrecorded. (5) Local disk only: no tamper-evidence beyond 0600/0700 modes
+// and the audit row naming the file, and a process crash can lose the last unflushed bytes only if the OS does.
+export const MAX_RECORDING_BYTES = 8 * 1024 * 1024;
+export const recordingDir = () => process.env.RANGE_SESSION_LOG_DIR || path.join(process.cwd(), 'data', 'range-sessions');
+export class SessionRecorder {
+  readonly file: string;
+  bytesIn = 0;
+  bytesOut = 0;
+  truncated = false;
+  failed = false;
+  private fd: number | null;
+  private written = 0;
+  private readonly started = Date.now();
+  constructor(matchId: string, userId: string, cols: number, rows: number) {
+    const dir = recordingDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const safe = (x: string) => x.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+    const who = crypto.createHash('sha256').update(userId).digest('hex').slice(0, 12);
+    this.file = path.join(dir, `${safe(matchId)}__${who}__${this.started}-${crypto.randomBytes(3).toString('hex')}.cast`);
+    this.fd = fs.openSync(this.file, 'wx', 0o600);
+    this.append(JSON.stringify({ version: 2, width: cols, height: rows, timestamp: Math.floor(this.started / 1000), env: { TERM: 'xterm-256color' } }) + '\n');
+  }
+  private append(line: string): void {
+    if (this.fd === null) return;
+    const n = Buffer.byteLength(line);
+    if (this.written + n > MAX_RECORDING_BYTES) {
+      if (!this.truncated) {
+        this.truncated = true;
+        fs.writeSync(this.fd, JSON.stringify([(Date.now() - this.started) / 1000, 'x', 'recording truncated: size cap reached']) + '\n');
+      }
+      return;
+    }
+    try {
+      fs.writeSync(this.fd, line);
+      this.written += n;
+    } catch {
+      this.failed = true; // disk full / file removed: the bridge ends the session rather than run it unrecorded
+    }
+  }
+  input(data: string): void {
+    this.bytesIn += Buffer.byteLength(data);
+    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'i', data]) + '\n');
+  }
+  output(data: Buffer): void {
+    this.bytesOut += data.length;
+    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'o', data.toString('utf8')]) + '\n');
+  }
+  close(): void {
+    if (this.fd === null) return;
+    fs.closeSync(this.fd);
+    this.fd = null;
+  }
+}
 // Turns raw keystrokes into completed command lines (handles backspace, strips escape sequences).
 // This only sees what the client typed, so history recall (up-arrow, Ctrl-R) and tab completion are invisible to it.
 // Those are covered by the shell-side hook (range-target-shell/cynchor-audit.sh, see AuditOscFilter below), which
-// reports what bash actually ran.
+// reports what bash actually ran. Both are best-effort parsed views; the SessionRecorder above is the authoritative record.
 export class CommandLineBuffer {
   private buf = '';
   feed(data: string): string[] {
@@ -94,6 +157,14 @@ export async function openShellSession(
   const info = await docker.inspectContainer(t.containerId);
   if (info === null || !info.State.Running) throw new Error('shell container is no longer running');
   const exec = await docker.execTty(t.containerId, ['/bin/bash', '-l'], { user: 'hacker', env: ['TERM=xterm-256color', 'HOME=/home/hacker'], cols: 100, rows: 30 });
+  let rec: SessionRecorder;
+  try {
+    rec = new SessionRecorder(t.matchId, t.userId, 100, 30);
+  } catch (e) {
+    exec.socket.destroy(); // never hand out a shell that cannot be recorded
+    throw e;
+  }
+  recordRangeEvent({ matchId: t.matchId, scope: 'RED', action: 'RANGE_SHELL_SESSION_RECORDED', userId: t.userId, details: `file=${path.basename(rec.file)}` });
   const lines = new CommandLineBuffer();
   const osc = new AuditOscFilter();
   // Keystroke-derived lines already audited; a shell-side report of the same line is not recorded twice.
@@ -102,10 +173,15 @@ export async function openShellSession(
   const finish = () => {
     if (closed) return;
     closed = true;
+    rec.close();
+    recordRangeEvent({ matchId: t.matchId, scope: 'RED', action: 'RANGE_SHELL_SESSION_CLOSED', userId: t.userId, details: `file=${path.basename(rec.file)} bytes_in=${rec.bytesIn} bytes_out=${rec.bytesOut} truncated=${rec.truncated ? 1 : 0}` });
     exec.socket.destroy();
     onClose();
   };
   exec.socket.on('data', (d: Buffer) => {
+    if (closed) return;
+    rec.output(d); // raw, before the audit filter strips anything
+    if (rec.failed) return finish();
     const out = osc.push(d.toString('utf8'));
     for (const cmd of out.commands) {
       const k = typed.indexOf(cmd);
@@ -119,6 +195,8 @@ export async function openShellSession(
   return {
     write(data) {
       if (closed) return;
+      rec.input(data); // raw, before any parsing
+      if (rec.failed) return finish();
       for (const line of lines.feed(data)) {
         typed.push(line.slice(0, MAX_COMMAND_CHARS));
         if (typed.length > 50) typed.shift();
