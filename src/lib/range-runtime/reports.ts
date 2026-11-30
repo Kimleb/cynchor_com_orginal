@@ -37,7 +37,7 @@ export type MatchReport = {
   winner: string;
   reason: string;
   vault: { startCents: number; finalCents: number | null; drainedCents: number | null; survivedCents: number | null };
-  score: { exploitsLanded: number; exploitsBlocked: number; patchesApplied: number };
+  score: { exploitsLanded: number; exploitsBlocked: number; patchesApplied: number; alertsAcknowledged: number };
   mvp: { red: { name: string; count: number } | null; blue: { name: string; count: number } | null };
   timeline: TimelineEvent[];
 };
@@ -78,7 +78,7 @@ export function buildReport(matchId: string): MatchReport | null {
       drainedCents: finalCents === null ? null : Math.max(0, VAULT_START_CENTS - finalCents),
       survivedCents: finalCents,
     },
-    score: { exploitsLanded: count('RANGE_EXPLOIT_LANDED'), exploitsBlocked: count('RANGE_EXPLOIT_BLOCKED'), patchesApplied: count('RANGE_PATCH_APPLIED') },
+    score: { exploitsLanded: count('RANGE_EXPLOIT_LANDED'), exploitsBlocked: count('RANGE_EXPLOIT_BLOCKED'), patchesApplied: count('RANGE_PATCH_APPLIED'), alertsAcknowledged: count('RANGE_ALERT_ACKNOWLEDGED') },
     mvp: { red: mvpView(summary.mvpRed), blue: mvpView(summary.mvpBlue) },
     timeline,
   };
@@ -88,7 +88,7 @@ export type LeaderboardFilter = { matchId?: string; exploit?: ExploitId };
 export type Leaderboard = {
   matchesPlayed: number;
   teams: Array<{ team: string; side: string; played: number; wins: number }>;
-  players: Array<{ name: string; exploits: number; patches: number }>;
+  players: Array<{ name: string; exploits: number; patches: number; alerts: number }>;
   filters: { matches: Array<{ id: string; label: string }>; exploits: ExploitId[] };
 };
 // Room = match session id, level = exploit id. A filtered board only counts matches (and landed exploits) that fit.
@@ -132,19 +132,20 @@ export function buildLeaderboard(filter: LeaderboardFilter = {}): Leaderboard {
   const rows = db.prepare(`
     SELECT u.username AS name, a.action AS action, a.details AS details
     FROM audit_logs a JOIN users u ON u.id = a.user_id
-    WHERE a.action IN ('RANGE_EXPLOIT_LANDED', 'RANGE_PATCH_APPLIED') AND instr(a.details, '[range:') = 1
+    WHERE a.action IN ('RANGE_EXPLOIT_LANDED', 'RANGE_PATCH_APPLIED', 'RANGE_ALERT_ACKNOWLEDGED') AND instr(a.details, '[range:') = 1
   `).all() as Array<{ name: string; action: string; details: string }>;
-  const tally = new Map<string, { name: string; exploits: number; patches: number }>();
+  const tally = new Map<string, { name: string; exploits: number; patches: number; alerts: number }>();
   for (const r of rows) {
     const id = /^\[range:([^:\]]+):/.exec(r.details)?.[1];
     if (id === undefined || !keep.has(id)) continue;
     if (exploitTag !== null && !(r.action === 'RANGE_EXPLOIT_LANDED' && r.details.includes(exploitTag))) continue;
-    const e = tally.get(r.name) ?? { name: r.name, exploits: 0, patches: 0 };
+    const e = tally.get(r.name) ?? { name: r.name, exploits: 0, patches: 0, alerts: 0 };
     if (r.action === 'RANGE_EXPLOIT_LANDED') e.exploits += 1;
-    else e.patches += 1;
+    else if (r.action === 'RANGE_PATCH_APPLIED') e.patches += 1;
+    else e.alerts += 1;
     tally.set(r.name, e);
   }
-  const players = Array.from(tally.values()).sort((a, b) => b.exploits + b.patches - (a.exploits + a.patches) || a.name.localeCompare(b.name)).slice(0, 50);
+  const players = Array.from(tally.values()).sort((a, b) => b.exploits + b.patches + b.alerts - (a.exploits + a.patches + a.alerts) || a.name.localeCompare(b.name)).slice(0, 50);
   return {
     matchesPlayed: sessions.length,
     teams: Array.from(teams.values()).sort((a, b) => b.wins - a.wins || a.team.localeCompare(b.team)),

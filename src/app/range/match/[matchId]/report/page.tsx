@@ -27,7 +27,7 @@ export default function ReportPage({ params }: { params: Promise<{ matchId: stri
         <div className="bg-surface border border-border rounded-2xl p-8 text-center space-y-2">
           <div className="text-[10px] uppercase tracking-widest text-muted">After Action Report</div>
           <h1 data-testid="winner" className={`font-heading font-bold text-3xl ${report.winner === 'RED' ? 'text-coral' : 'text-[#38BDF8]'}`}>{win}</h1>
-          <p className="text-xs text-muted font-mono">{report.redTeam ?? 'Red'} vs {report.blueTeam ?? 'Blue'} · ended by {report.reason}</p>
+          <p className="text-xs text-muted font-mono">{report.redTeam ?? 'Red'} vs {report.blueTeam ?? 'Blue'} · ended by {report.reason === 'lockdown' ? 'full lockdown (Blue patched every known vulnerability)' : report.reason}</p>
         </div>
         <div className="grid sm:grid-cols-3 gap-4 font-mono text-xs">
           <div className="bg-surface border border-border rounded-xl p-4"><div className="text-muted">Vault start</div><div className="text-lg">{usd(report.vault.startCents)}</div></div>
@@ -40,6 +40,7 @@ export default function ReportPage({ params }: { params: Promise<{ matchId: stri
             <div>Exploits landed: <b>{report.score.exploitsLanded}</b></div>
             <div>Exploits blocked: <b>{report.score.exploitsBlocked}</b></div>
             <div>Patches applied: <b>{report.score.patchesApplied}</b></div>
+            <div>Alerts acknowledged: <b>{report.score.alertsAcknowledged}</b></div>
           </div>
           <div className="bg-surface border border-border rounded-xl p-4 space-y-1" data-testid="mvp">
             <div className="text-muted uppercase tracking-wider">MVPs</div>

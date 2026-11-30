@@ -139,8 +139,8 @@ export function computeMvps(sessionId: string): { red: { userId: string; count: 
   };
   return { red: pick('RANGE_EXPLOIT_LANDED', teams.red_team_id), blue: pick('RANGE_PATCH_APPLIED', teams.blue_team_id) };
 }
-export type EndReason = 'vault-zero' | 'timeout' | 'killed' | 'ended';
-const RANGE_STOP_REASON = { 'vault-zero': 'ENDED', timeout: 'TIMEOUT', killed: 'KILLED', ended: 'ENDED' } as const;
+export type EndReason = 'vault-zero' | 'timeout' | 'killed' | 'ended' | 'lockdown';
+const RANGE_STOP_REASON = { 'vault-zero': 'ENDED', timeout: 'TIMEOUT', killed: 'KILLED', ended: 'ENDED', lockdown: 'ENDED' } as const;
 export type StopFn = (sessionId: string, opts: { reason: 'ENDED' | 'TIMEOUT' | 'KILLED'; details?: string }) => Promise<boolean>;
 // Ends the container (idempotent), frees both teams exactly as endMatch() does, and writes one summary row.
 // Safe to call from the scorer, a timeout or a kill: only the caller that flips match_sessions to ENDED writes the summary.

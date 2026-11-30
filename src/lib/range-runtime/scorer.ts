@@ -8,7 +8,9 @@ import { containerTransport } from './targetHttp';
 import { CHECKS, EXPLOIT_IDS, EXPLOIT_PATHS, checkHealth, readVaultBalance, type ExploitId, type Transport } from './exploitChecks';
 import { endRangeSession, recordRangeEvent, type EndReason, type StopFn } from './lobby';
 export const SCORE_INTERVAL_MS = 5000;
-type MatchScore = { checks: Map<ExploitId, boolean>; credited: Set<string>; cursor: number; resetLogged: boolean };
+// Full lockdown: every known exploit check reports blocked on this many consecutive ticks.
+export const LOCKDOWN_TICKS = 3;
+type MatchScore = { checks: Map<ExploitId, boolean>; credited: Set<string>; cursor: number; resetLogged: boolean; lockdownStreak: number };
 type ScorerGlobal = { timer?: NodeJS.Timeout; state: Map<string, MatchScore>; busy: Set<string> };
 // Shared across route bundles so every route sees the same timer and state.
 const g = globalThis as unknown as { __rangeScorer?: ScorerGlobal };
@@ -49,7 +51,7 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
   const t = (deps.transport ?? containerTransport)(rtm.container_id);
   // A target that is down or restarting is not "blocked": skip the tick.
   if (!(await checkHealth(t).catch(() => false))) return { status: 'unhealthy' };
-  const state = scorer.state.get(sessionId) ?? { checks: new Map<ExploitId, boolean>(), credited: new Set<string>(), cursor: 0, resetLogged: false };
+  const state = scorer.state.get(sessionId) ?? { checks: new Map<ExploitId, boolean>(), credited: new Set<string>(), cursor: 0, resetLogged: false, lockdownStreak: 0 };
   scorer.state.set(sessionId, state);
   let vault = await readVaultBalance(t).catch(() => null);
   if (vault !== null) {
@@ -104,6 +106,13 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
         recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_BLOCKED', userId: prev === true ? latestPatcher(sessionId) : undefined, details: `exploit=${id} probe: ${result.detail}` });
       }
     }
+  }
+  // A tick where a check could not run (target flapped) neither extends nor resets the streak.
+  if (landed.length + blocked.length === EXPLOIT_IDS.length) state.lockdownStreak = blocked.length === EXPLOIT_IDS.length ? state.lockdownStreak + 1 : 0;
+  if (state.lockdownStreak >= LOCKDOWN_TICKS) {
+    await endRangeSession(sessionId, 'lockdown', stop);
+    scorer.state.delete(sessionId);
+    return { status: 'ended', reason: 'lockdown' };
   }
   return { status: 'scored', vault, landed, blocked };
 }

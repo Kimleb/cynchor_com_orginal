@@ -189,3 +189,7 @@ Append assumptions made during the red-blue-range work below.
     One alert per (pattern, src) per 10 s. Detection is deliberately simple signature matching; it is not a WAF.
 27. **Ack logic lives in `lobby.ts` `acknowledgeAlert()`** (route stays thin, testable without cookies). Alert ids are audit rowids;
     ack is idempotent-refusing (409) and cross-match ids are 404. `detectors.test.ts` is in `tests/` (fast suite, no Docker).
+28. **Lockdown (FEAT-004):** "full lockdown" = all `EXPLOIT_IDS` checks report blocked on `LOCKDOWN_TICKS` (3) consecutive scorer ticks (~15 s). A tick where any check could not run (target flapping) neither extends nor resets the streak. Ends with reason `lockdown`, winner BLUE. Because `vault-sweep` is one of the checks, Blue must also close the vault endpoint.
+29. **Brute-force scoring:** `login-bruteforce` is a cheap idempotent probe (wrong password then right password), so the scorer runs it like every other check; no separate hydra-driven credit path was needed. Red is credited via the shared `POST /login` proxy-path regex.
+30. **Alert acknowledgements in scores:** shown in the After Action Report (`score.alertsAcknowledged`) and as an "Alerts acked" leaderboard column. Blue MVP is still decided by patches. The spectator view is unchanged because alerts are BLUE-scope and spectators only see ALL-scope rows.
+31. **Checklist source:** the spec's section 6 text was only partly available to this step, so the README checklist maps the requirements stated in spec sections 1-4 and the guardrails.

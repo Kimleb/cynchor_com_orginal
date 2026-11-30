@@ -47,8 +47,8 @@ export default function LeaderboardPage() {
         <div className="bg-surface border border-border rounded-2xl p-5" data-testid="player-board">
           <div className="text-xs text-muted uppercase tracking-wider mb-3">Players</div>
           {data.players.length === 0 ? <p className="text-xs text-muted">No scored actions yet.</p> : (
-            <table className="w-full text-xs font-mono"><thead><tr className="text-muted text-left"><th>Player</th><th>Exploits</th><th>Patches</th></tr></thead>
-              <tbody>{data.players.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.exploits}</td><td>{p.patches}</td></tr>)}</tbody></table>
+            <table className="w-full text-xs font-mono"><thead><tr className="text-muted text-left"><th>Player</th><th>Exploits</th><th>Patches</th><th>Alerts acked</th></tr></thead>
+              <tbody>{data.players.map((p) => <tr key={p.name}><td>{p.name}</td><td>{p.exploits}</td><td>{p.patches}</td><td>{p.alerts}</td></tr>)}</tbody></table>
           )}
         </div>
       </div>

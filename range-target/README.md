@@ -38,3 +38,25 @@ The canonical boss fight is the existing IDOR + vault-sweep chain:
 The JWT bug (VULNERABILITY 5) is an independent, also-exploitable vulnerability, credited on its own (`jwt-alg-none`): forging an `alg:none` token for `guest` grants the same account access as the cookie session would, without needing the real password. It does not currently reach a distinct admin-equivalent privilege, so it is not wired into a second boss chain; it stands alone as its own scored exploit.
 
 Proof tests: `tests/range-target/exploits.test.ts`, `tests/range-target/jwtAndBruteforce.test.ts` (`npm run test:range-target` from the repo root). External-tool proofs (sqlmap against the login form, hydra against the brute-forceable login) are in `tests/range-target/python/` and run via `tests/range-target/toolProofs.test.ts`.
+
+## Acceptance checklist
+Each spec requirement and the test that proves it. Run the container-dependent tests with `npm run test:range-target`; the rest run in `npm test`.
+
+| Requirement | Proof |
+|-------------|-------|
+| Each Red player gets an individual shell with the required tools (nmap, curl, netcat, sqlmap, hydra, ffuf, python3 + requests/scapy, editor) | `tests/range-target/shellIsolation.test.ts` ("the shell image ships the required tooling") |
+| Each shell reaches only its own match's target (no internet, host, other matches or platform), enforced by the internal Docker network | `tests/range-target/shellIsolation.test.ts` ("a Red shell reaches only its own match target, nothing else") |
+| Shells are resource-limited and hardened like the target | `tests/range-target/shellLifecycle.test.ts` ("same hardening and limits") |
+| Shell reached only through the authenticated platform (ticketed WebSocket, no published port, 401 without a ticket) | `tests/range-target/shellLifecycle.test.ts` ("ticketed WebSocket") |
+| Every shell command is audited | `tests/range-target/shellLifecycle.test.ts` (`RANGE_SHELL_COMMAND` rows) |
+| Shells are destroyed with the match, at end and at timeout | `tests/range-target/shellLifecycle.test.ts` ("ending the match destroys...", "past its timeout...") |
+| Recon surface, hidden paths, SQLi, IDOR, broken access control, transfer flaw, JWT tampering, brute force are real | `tests/range-target/exploits.test.ts`, `tests/range-target/jwtAndBruteforce.test.ts` |
+| The real tools exploit the target (sqlmap on the login form, hydra brute force) | `tests/range-target/toolProofs.test.ts` |
+| Boss chain drains the Central Vault | `tests/range-target/exploits.test.ts`, `tests/range-target/liveMatch.test.ts` |
+| Every stage/bug is mapped to a MITRE ATT&CK id | the table above |
+| Blue sees raw access logs, gets real-traffic alerts (brute force, SQL meta-characters, IDOR probing, hidden admin), and acknowledges them with an audit row | `tests/detectors.test.ts`, `tests/range-target/alertsLiveMatch.test.ts` |
+| Blue patches the running target live without losing match state | `tests/range-target/liveMatch.test.ts`, `tests/range-target/vaultPersist.test.ts` |
+| Scoring comes from real probes: Red credited on a landed exploit, Blue on a blocked one after a patch (all seven exploits, including JWT and brute force) | `tests/range-target/liveMatch.test.ts`, `tests/range-target/newExploitScoring.test.ts` |
+| Match ends on vault drained, timeout, kill, or full lockdown (all seven checks blocked for 3 consecutive ticks, Blue wins) | `tests/range-target/liveMatch.test.ts`, `tests/rangeReaper.test.ts`, `tests/rangeLockdown.test.ts` |
+| After-action report: stages reached, alerts, patches, final vault, MVP per team, alerts acknowledged; leaderboard shows acknowledgements | `tests/rangeQueueAndMatch.test.ts`, `tests/rangeLeaderboard.test.ts`, `tests/rangeLockdown.test.ts` |
+| No new unauthenticated route; login, sessions, middleware and the PII-free account model are untouched | `tests/securityControls.test.ts`, and `git diff --stat <base>..HEAD` shows no `src/lib/session.ts`, `src/middleware.ts` or login changes |

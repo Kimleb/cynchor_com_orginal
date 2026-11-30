@@ -35,7 +35,7 @@ test('unfiltered board counts both matches and lists them as filter options', ()
   assert.ok(lb.matchesPlayed >= 2);
   assert.deepEqual(row(lb, a.red.id), { team: a.red.id, side: 'RED', played: 1, wins: 1 });
   assert.deepEqual(row(lb, b.blue.id), { team: b.blue.id, side: 'BLUE', played: 1, wins: 1 });
-  assert.deepEqual(player(lb, a.red.name), { name: a.red.name, exploits: 2, patches: 0 });
+  assert.deepEqual(player(lb, a.red.name), { name: a.red.name, exploits: 2, patches: 0, alerts: 0 });
   assert.ok(lb.filters.matches.some((m) => m.id === a.id) && lb.filters.matches.some((m) => m.id === b.id));
   assert.equal(lb.filters.exploits.length, 7);
 });
@@ -43,14 +43,14 @@ test('matchId restricts sessions, teams and players to that match', () => {
   const lb = buildLeaderboard({ matchId: a.id });
   assert.equal(lb.matchesPlayed, 1);
   assert.deepEqual(lb.teams.map((t) => t.team).sort(), [a.red.id, a.blue.id].sort());
-  assert.deepEqual(player(lb, a.blue.name), { name: a.blue.name, exploits: 0, patches: 1 });
+  assert.deepEqual(player(lb, a.blue.name), { name: a.blue.name, exploits: 0, patches: 1, alerts: 0 });
   assert.equal(player(lb, b.red.name), undefined);
 });
 test('exploit restricts to matches where it landed and counts only those landings, patches as 0', () => {
   const lb = buildLeaderboard({ exploit: 'sqli-login' });
   assert.equal(lb.matchesPlayed, 1);
   assert.equal(row(lb, b.red.id), undefined);
-  assert.deepEqual(player(lb, a.red.name), { name: a.red.name, exploits: 1, patches: 0 });
+  assert.deepEqual(player(lb, a.red.name), { name: a.red.name, exploits: 1, patches: 0, alerts: 0 });
   assert.equal(player(lb, a.blue.name), undefined);
   const idor = buildLeaderboard({ exploit: 'idor-account' });
   assert.ok(row(idor, a.red.id) && row(idor, b.red.id));
