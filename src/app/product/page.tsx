@@ -9,7 +9,6 @@ import { AlertQueue, SOCAlert } from '@/components/visuals/AlertQueue';
 import { LogStream, LogLine } from '@/components/visuals/LogStream';
 import { PlayModeSwitch } from '@/components/visuals/PlayModeSwitch';
 import { ReadinessPlanner } from '@/components/visuals/ReadinessPlanner';
-import { PilotRequestForm } from '@/components/visuals/PilotRequestForm';
 import { PhishingArchitectureDiagram } from '@/components/illustrations/PhishingArchitectureDiagram';
 import { PRODUCT_CONTENT } from '@/content/product';
 import { LAB_TOOLS, LabToolItem } from '@/content/lab-tools';
@@ -162,13 +161,6 @@ export default function ProductPage() {
                 <span>{PRODUCT_CONTENT.hero.primaryCta}</span>
                 <ArrowRight className="w-4 h-4" />
               </Link>
-
-              <a
-                href={PRODUCT_CONTENT.hero.secondaryHref}
-                className="px-6 py-3 rounded-xl bg-[#14141A] border border-[#26262C] hover:border-teal/50 text-text font-heading font-medium text-sm transition-all"
-              >
-                {PRODUCT_CONTENT.hero.secondaryCta}
-              </a>
             </div>
           </Reveal>
         </section>
@@ -630,12 +622,7 @@ export default function ProductPage() {
           <ReadinessPlanner />
         </Reveal>
 
-        {/* 2.11 PILOT REQUEST FORM */}
-        <Reveal variant="scale">
-          <PilotRequestForm />
-        </Reveal>
-
-        {/* 2.12 RESOURCES & ARCHITECTURE LINKS */}
+        {/* 2.11 RESOURCES & ARCHITECTURE LINKS */}
         <Reveal variant="fade-up" className="bg-surface rounded-2xl border border-border p-6 sm:p-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-mono">
           <div>
             <span className="text-text font-bold block mb-1">Architecture &amp; Security Resources</span>

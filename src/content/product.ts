@@ -21,8 +21,6 @@ export const PRODUCT_CONTENT = {
     subtitle: 'Live, adversarial red-vs-blue cyber range training engineered for real-time skill development in safe synthetic environments.',
     primaryCta: 'Test Our Product',
     primaryHref: '/demo/access',
-    secondaryCta: 'Request a pilot',
-    secondaryHref: '#pilot-form',
   },
   metrics: [
     {
