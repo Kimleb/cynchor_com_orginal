@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function RangesPage() {
   const user = await requireUser({ profile: true });
-  const { shellProps } = getShellProps(user);
+  const { shellProps } = await getShellProps(user);
   const handle = getPlayerHandle(user);
   const progress = await getUserLevelProgress(handle);
 

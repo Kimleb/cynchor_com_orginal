@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function DashboardLeaderboardPage() {
   const user = await requireUser({ profile: true });
-  const { shellProps } = getShellProps(user);
+  const { shellProps } = await getShellProps(user);
   const initialData = buildLeaderboard();
 
   return (

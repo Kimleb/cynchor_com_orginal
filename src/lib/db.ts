@@ -12,7 +12,7 @@ export function openLocalDatabase(): DatabaseSync {
   if (!database) {
     let dbPath = process.env.CYNCHOR_DB_PATH;
     if (!dbPath) {
-      const dbDir = path.join(process.cwd(), 'data');
+      const dbDir = process.env.VERCEL ? '/tmp/cynchor-data' : path.join(process.cwd(), 'data');
       fs.mkdirSync(dbDir, { recursive: true });
       dbPath = path.join(dbDir, 'cynchor.sqlite');
     }

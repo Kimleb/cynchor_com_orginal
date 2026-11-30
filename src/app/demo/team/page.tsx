@@ -16,7 +16,7 @@ export default async function TeamPage({ searchParams }: { searchParams: Promise
   if (!user.is_profile_completed) redirect(query ? '/demo/profile?' + query : '/demo/profile');
 
   if (await membership(user.id)) redirect('/demo/fintech');
-  const { shellProps } = getShellProps(user);
+  const { shellProps } = await getShellProps(user);
 
   return (
     <DashboardShell {...shellProps}>

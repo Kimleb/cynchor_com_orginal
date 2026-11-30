@@ -1,8 +1,8 @@
 import { getDashboardSummary } from '@/lib/dashboard-data';
 import type { User } from '@/types';
 
-export function getShellProps(user: User) {
-  const summary = getDashboardSummary(user);
+export async function getShellProps(user: User) {
+  const summary = await getDashboardSummary(user);
   return {
     summary,
     shellProps: {

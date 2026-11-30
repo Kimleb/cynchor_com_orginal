@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/session';
-import { openLocalDatabase as getDb, hashPassword, verifyPassword, recordLocalAuditLog } from '@/lib/db';
+import { getDb, hashPassword, verifyPassword, recordAuditLog } from '@/lib/db';
 import { getPlayerPreferences, upsertPlayerPreferences } from '@/lib/dashboard-data';
 import { usernameSchema } from '@/lib/validators';
 
@@ -14,7 +14,7 @@ export async function GET() {
   return NextResponse.json({
     success: true,
     username: user.username,
-    preferences: getPlayerPreferences(user.id),
+    preferences: await getPlayerPreferences(user.id),
   });
 }
 
@@ -58,7 +58,7 @@ export async function PATCH(request: Request) {
   if (typeof body.notifyMatch === 'boolean') prefPatch.notifyMatch = body.notifyMatch;
   if (typeof body.notifyAlerts === 'boolean') prefPatch.notifyAlerts = body.notifyAlerts;
 
-  const preferences = upsertPlayerPreferences(user.id, prefPatch);
+  const preferences = await upsertPlayerPreferences(user.id, prefPatch);
 
   // 2. Optional username change
   let updatedUsername = user.username;
@@ -70,13 +70,13 @@ export async function PATCH(request: Request) {
         { status: 400 },
       );
     }
-    const existing = db.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').get(parsed.data, user.id);
+    const existing = await db.prepare('SELECT id FROM users WHERE username = ? AND id <> ?').get(parsed.data, user.id);
     if (existing) {
       return NextResponse.json({ success: false, error: 'That username is already taken.' }, { status: 409 });
     }
-    db.prepare('UPDATE users SET username = ? WHERE id = ?').run(parsed.data, user.id);
+    await db.prepare('UPDATE users SET username = ? WHERE id = ?').run(parsed.data, user.id);
     updatedUsername = parsed.data;
-    recordLocalAuditLog({
+    await recordAuditLog({
       userId: user.id,
       action: 'USERNAME_UPDATED',
       details: `Handle updated to ${parsed.data}`,
@@ -94,15 +94,15 @@ export async function PATCH(request: Request) {
         { status: 400 },
       );
     }
-    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id) as
+    const row = (await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id)) as
       | { password_hash: string }
       | undefined;
     if (!row || !verifyPassword(body.currentPassword, row.password_hash)) {
       return NextResponse.json({ success: false, error: 'Current password is incorrect.' }, { status: 403 });
     }
     const nextHash = hashPassword(body.newPassword);
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, user.id);
-    recordLocalAuditLog({
+    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, user.id);
+    await recordAuditLog({
       userId: user.id,
       action: 'PASSWORD_UPDATED',
       details: 'Password updated from settings',
@@ -137,7 +137,7 @@ export async function DELETE(request: Request) {
   }
 
   const db = getDb();
-  const activeMatch = db
+  const activeMatch = await db
     .prepare(
       `SELECT ms.id FROM match_sessions ms
        LEFT JOIN team_members tm ON (tm.team_id = ms.red_team_id OR tm.team_id = ms.blue_team_id)
@@ -153,11 +153,11 @@ export async function DELETE(request: Request) {
     );
   }
 
-  db.prepare('DELETE FROM player_preferences WHERE user_id = ?').run(user.id);
-  db.prepare('DELETE FROM team_members WHERE user_id = ?').run(user.id);
-  db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(user.id);
-  db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
-  recordLocalAuditLog({
+  await db.prepare('DELETE FROM player_preferences WHERE user_id = ?').run(user.id);
+  await db.prepare('DELETE FROM team_members WHERE user_id = ?').run(user.id);
+  await db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(user.id);
+  await db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+  await recordAuditLog({
     userId: 'ANONYMOUS',
     action: 'ACCOUNT_DELETED',
     details: 'Operator deleted their own zero-PII account',
