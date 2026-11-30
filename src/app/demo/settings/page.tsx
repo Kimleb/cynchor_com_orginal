@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function SettingsPage() {
   const user = await requireUser({ profile: true });
-  const { summary, shellProps } = getShellProps(user);
+  const { summary, shellProps } = await getShellProps(user);
 
   return (
     <DashboardShell {...shellProps}>

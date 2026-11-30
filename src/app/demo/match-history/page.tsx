@@ -22,8 +22,8 @@ function formatMoney(cents: number | null): string {
 
 export default async function MatchHistoryPage() {
   const user = await requireUser({ profile: true });
-  const { shellProps } = getShellProps(user);
-  const matches = getPlayerMatchHistory(user.id);
+  const { shellProps } = await getShellProps(user);
+  const matches = await getPlayerMatchHistory(user.id);
 
   return (
     <DashboardShell {...shellProps}>

@@ -12,7 +12,7 @@ export default async function FintechPage() {
   const user = await requireUser({ profile: true });
   const member = await membership(user.id);
   if (!member) redirect('/demo/team');
-  const { shellProps } = getShellProps(user);
+  const { shellProps } = await getShellProps(user);
   const lobby =
     process.env.VERCEL !== '1' && process.env.CYNCHOR_DATABASE !== 'postgres'
       ? '/range/lobby'

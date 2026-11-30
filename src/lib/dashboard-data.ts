@@ -1,4 +1,4 @@
-import { openLocalDatabase as getDb } from '@/lib/db';
+import { getDb } from '@/lib/db';
 import { getRankForXp, type RankTier, type SkillCategoryMeta } from '@/lib/design-tokens';
 import { VAULT_START_CENTS } from '@/lib/range-runtime/reports';
 import type { TeamSide, UserRole, ExperienceLevel } from '@/types';
@@ -73,9 +73,9 @@ export interface MatchHistoryEntry {
   hasReport: boolean;
 }
 
-function ensurePreferencesTable() {
+async function ensurePreferencesTable() {
   const db = getDb();
-  db.exec(`
+  await db.prepare(`
     CREATE TABLE IF NOT EXISTS player_preferences (
       user_id TEXT PRIMARY KEY,
       avatar_id TEXT NOT NULL DEFAULT 'sentinel-teal',
@@ -84,16 +84,16 @@ function ensurePreferencesTable() {
       notify_alerts INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     );
-  `);
+  `).run();
 }
 
-export function getPlayerPreferences(userId: string): PlayerPreferences {
+export async function getPlayerPreferences(userId: string): Promise<PlayerPreferences> {
   try {
-    ensurePreferencesTable();
+    await ensurePreferencesTable();
     const db = getDb();
-    const row = db
+    const row = (await db
       .prepare('SELECT avatar_id, avatar_data, notify_match, notify_alerts FROM player_preferences WHERE user_id = ?')
-      .get(userId) as
+      .get(userId)) as
       | { avatar_id: string; avatar_data: string | null; notify_match: number; notify_alerts: number }
       | undefined;
     if (!row) {
@@ -120,12 +120,12 @@ export function getPlayerPreferences(userId: string): PlayerPreferences {
   }
 }
 
-export function upsertPlayerPreferences(
+export async function upsertPlayerPreferences(
   userId: string,
   patch: Partial<PlayerPreferences>,
-): PlayerPreferences {
-  ensurePreferencesTable();
-  const current = getPlayerPreferences(userId);
+): Promise<PlayerPreferences> {
+  await ensurePreferencesTable();
+  const current = await getPlayerPreferences(userId);
   const next: PlayerPreferences = {
     avatarId: patch.avatarId ?? current.avatarId,
     avatarData: patch.avatarData !== undefined ? patch.avatarData : current.avatarData,
@@ -133,7 +133,7 @@ export function upsertPlayerPreferences(
     notifyAlerts: patch.notifyAlerts ?? current.notifyAlerts,
   };
   const db = getDb();
-  db.prepare(
+  await db.prepare(
     `INSERT INTO player_preferences (user_id, avatar_id, avatar_data, notify_match, notify_alerts, updated_at)
      VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
@@ -164,11 +164,11 @@ function parseEndedWinner(details: string | null): { winner: string | null; reas
   };
 }
 
-export function getPlayerMatchHistory(userId: string): MatchHistoryEntry[] {
+export async function getPlayerMatchHistory(userId: string): Promise<MatchHistoryEntry[]> {
   const db = getDb();
 
   // Matches where user participated via team membership (at time of match or current) or direct user_id
-  const rows = db
+  const rows = (await db
     .prepare(
       `SELECT DISTINCT
         ms.id AS match_id,
@@ -191,7 +191,7 @@ export function getPlayerMatchHistory(userId: string): MatchHistoryEntry[] {
       ORDER BY ms.created_at DESC
       LIMIT 50`,
     )
-    .all(userId, userId, userId) as Array<{
+    .all(userId, userId, userId)) as Array<{
     match_id: string;
     mode: string;
     direct_side: string | null;
@@ -209,18 +209,18 @@ export function getPlayerMatchHistory(userId: string): MatchHistoryEntry[] {
   // Map which team the user is on
   const memberTeams = new Set(
     (
-      db
+      (await db
         .prepare('SELECT team_id FROM team_members WHERE user_id = ?')
-        .all(userId) as Array<{ team_id: string }>
+        .all(userId)) as Array<{ team_id: string }>
     ).map((r) => r.team_id),
   );
 
   // Pull RANGE_MATCH_ENDED summaries
-  const endLogs = db
+  const endLogs = (await db
     .prepare(
-      "SELECT details FROM audit_logs WHERE action = 'RANGE_MATCH_ENDED' AND instr(details, '[range:') = 1",
+      "SELECT details FROM audit_logs WHERE action = 'RANGE_MATCH_ENDED' AND details LIKE '[range:%'",
     )
-    .all() as Array<{ details: string }>;
+    .all()) as Array<{ details: string }>;
 
   const endByMatch = new Map<string, { winner: string | null; reason: string | null; vaultCents: number | null }>();
   for (const row of endLogs) {
@@ -265,18 +265,18 @@ export function getPlayerMatchHistory(userId: string): MatchHistoryEntry[] {
   });
 }
 
-export function getDashboardSummary(user: {
+export async function getDashboardSummary(user: {
   id: string;
   username: string;
   role: UserRole | null;
   experience_level: ExperienceLevel | null;
   created_at: string;
-}): DashboardSummary {
+}): Promise<DashboardSummary> {
   const db = getDb();
-  const preferences = getPlayerPreferences(user.id);
+  const preferences = await getPlayerPreferences(user.id);
 
   // Team summary
-  const teamRow = db
+  const teamRow = (await db
     .prepare(
       `SELECT t.id, t.name, t.side, t.status,
         (SELECT COUNT(*) FROM team_members tm2 WHERE tm2.team_id = t.id) AS member_count
@@ -285,17 +285,17 @@ export function getDashboardSummary(user: {
        WHERE tm.user_id = ?
        LIMIT 1`,
     )
-    .get(user.id) as
+    .get(user.id)) as
     | { id: string; name: string; side: TeamSide; status: string; member_count: number }
     | undefined;
 
   let team: PlayerTeamSummary | null = null;
   if (teamRow) {
-    const activeMatch = db
+    const activeMatch = (await db
       .prepare(
         "SELECT id, mode FROM match_sessions WHERE status = 'ACTIVE' AND (red_team_id = ? OR blue_team_id = ?) ORDER BY created_at DESC LIMIT 1",
       )
-      .get(teamRow.id, teamRow.id) as { id: string; mode: string } | undefined;
+      .get(teamRow.id, teamRow.id)) as { id: string; mode: string } | undefined;
 
     team = {
       id: teamRow.id,
@@ -310,7 +310,7 @@ export function getDashboardSummary(user: {
   }
 
   // Match history & win stats
-  const history = getPlayerMatchHistory(user.id);
+  const history = await getPlayerMatchHistory(user.id);
   const finishedMatches = history.filter((m) => m.status !== 'ACTIVE');
   const matchesPlayed = finishedMatches.length;
   const wins = finishedMatches.filter((m) => m.result === 'WIN').length;
@@ -323,12 +323,12 @@ export function getDashboardSummary(user: {
   }
 
   // Real audit_logs actions for this user
-  const auditRows = db
+  const auditRows = (await db
     .prepare(
       `SELECT action, details FROM audit_logs
        WHERE user_id = ? AND action IN ('RANGE_EXPLOIT_LANDED', 'RANGE_PATCH_APPLIED', 'RANGE_EXPLOIT_BLOCKED')`,
     )
-    .all(user.id) as Array<{ action: string; details: string | null }>;
+    .all(user.id)) as Array<{ action: string; details: string | null }>;
 
   let sqliCount = 0;
   let idorCount = 0;
@@ -356,14 +356,14 @@ export function getDashboardSummary(user: {
   }
 
   // Level progress & range_scores for this username
-  const levelRows = db
+  const levelRows = (await db
     .prepare('SELECT level_id, completed_at FROM level_progress WHERE username = ?')
-    .all(user.username) as Array<{ level_id: number; completed_at: string | null }>;
+    .all(user.username)) as Array<{ level_id: number; completed_at: string | null }>;
   const completedLevels = new Set(levelRows.filter((l) => l.completed_at !== null).map((l) => l.level_id));
 
-  const scoreAgg = db
+  const scoreAgg = (await db
     .prepare('SELECT COALESCE(SUM(score), 0) AS total FROM range_scores WHERE username = ?')
-    .get(user.username) as { total: number } | undefined;
+    .get(user.username)) as { total: number } | undefined;
   const rangeScoreXp = Number(scoreAgg?.total ?? 0);
 
   const totalXp = rangeScoreXp + exploitsLanded * 50 + patchesApplied * 40 + wins * 100;

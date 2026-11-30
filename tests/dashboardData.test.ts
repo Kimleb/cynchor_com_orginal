@@ -4,7 +4,7 @@ import { openLocalDatabase as getDb, recordLocalAuditLog } from '../src/lib/db';
 import { getDashboardSummary, getPlayerMatchHistory, upsertPlayerPreferences } from '../src/lib/dashboard-data';
 import { getRankForXp } from '../src/lib/design-tokens';
 
-test('rank tiers map XP thresholds deterministically', () => {
+test('rank tiers map XP thresholds deterministically', async () => {
   assert.equal(getRankForXp(0).label, 'Recruit');
   assert.equal(getRankForXp(249).label, 'Recruit');
   assert.equal(getRankForXp(250).label, 'Operative');
@@ -12,7 +12,7 @@ test('rank tiers map XP thresholds deterministically', () => {
   assert.equal(getRankForXp(2500).label, 'Veteran');
 });
 
-test('new user with zero activity gets 0 XP, 0 skills, and empty match history', () => {
+test('new user with zero activity gets 0 XP, 0 skills, and empty match history', async () => {
   const db = getDb();
   const id = `u_dash_${Date.now()}`;
   const now = new Date().toISOString();
@@ -20,7 +20,7 @@ test('new user with zero activity gets 0 XP, 0 skills, and empty match history',
     "INSERT INTO users (id, username, password_hash, role, experience_level, is_profile_completed, created_at) VALUES (?, ?, 'x', 'RED_TEAM', 'BEGINNER', 1, ?)",
   ).run(id, id, now);
 
-  const summary = getDashboardSummary({
+  const summary = await getDashboardSummary({
     id,
     username: id,
     role: 'RED_TEAM',
@@ -41,10 +41,10 @@ test('new user with zero activity gets 0 XP, 0 skills, and empty match history',
     chaining: 0,
   });
   assert.equal(summary.achievements.every((a) => !a.unlocked), true);
-  assert.deepEqual(getPlayerMatchHistory(id), []);
+  assert.deepEqual(await getPlayerMatchHistory(id), []);
 });
 
-test('skill matrix and achievements reflect real audit_logs and preferences persist', () => {
+test('skill matrix and achievements reflect real audit_logs and preferences persist', async () => {
   const db = getDb();
   const id = `u_dash2_${Date.now()}`;
   const now = new Date().toISOString();
@@ -63,9 +63,9 @@ test('skill matrix and achievements reflect real audit_logs and preferences pers
     details: '[range:m1:RED] exploit=vault-sweep',
   });
 
-  upsertPlayerPreferences(id, { avatarId: 'breacher-red', notifyAlerts: false });
+  await upsertPlayerPreferences(id, { avatarId: 'breacher-red', notifyAlerts: false });
 
-  const summary = getDashboardSummary({
+  const summary = await getDashboardSummary({
     id,
     username: id,
     role: 'RED_TEAM',
