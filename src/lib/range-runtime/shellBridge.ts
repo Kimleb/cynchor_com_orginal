@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -33,8 +34,11 @@ function redeem(ticket: string | null): Ticket | null {
 // filtering, so nothing the player does inside the shell (unset PROMPT_COMMAND, disabling history, forged OSC markers,
 // stty -echo, escape sequences, `bash --norc`, history recall, tab completion) can keep it out of the record.
 // Residual gaps, exactly: (1) a recording is raw bytes, not parsed commands, so reading it needs a replay/human; the
-// structured RANGE_SHELL_COMMAND rows below stay best-effort. (2) Output past MAX_RECORDING_BYTES is dropped and input
-// past it too; the file ends with an 'x' event saying so and the close audit row reports truncated=1. (3) Anything the
+// structured RANGE_SHELL_COMMAND rows below stay best-effort. (2) Input and output each have their own MAX_RECORDING_BYTES budget, so output flooding cannot hide later
+// keystrokes; but a player can deliberately exhaust the INPUT budget (paste 8 MiB), after which later input is
+// unrecorded, and history recall then also evades the typed-line rows. An 'x' event marks each exhausted direction
+// and the close audit row reports truncated=1. Invalid UTF-8 bytes in output are still replaced by U+FFFD (JSON text);
+// split multibyte characters are preserved. (2b) The file ends with an 'x' event saying so and the close audit row reports truncated=1. (3) Anything the
 // player does without going through this WebSocket (nothing else reaches the container) is not covered; their traffic
 // to the target is still in the target's own access log. (4) If the recording cannot be written (disk full) the session is ended, not run unrecorded. (5) Local disk only: no tamper-evidence beyond 0600/0700 modes
 // and the audit row naming the file, and a process crash can lose the last unflushed bytes only if the OS does.
@@ -47,7 +51,9 @@ export class SessionRecorder {
   truncated = false;
   failed = false;
   private fd: number | null;
-  private written = 0;
+  private written = { i: 0, o: 0 };
+  private truncatedKinds = { i: false, o: false };
+  private readonly decoder = new StringDecoder('utf8');
   private readonly started = Date.now();
   constructor(matchId: string, userId: string, cols: number, rows: number) {
     const dir = recordingDir();
@@ -56,32 +62,38 @@ export class SessionRecorder {
     const who = crypto.createHash('sha256').update(userId).digest('hex').slice(0, 12);
     this.file = path.join(dir, `${safe(matchId)}__${who}__${this.started}-${crypto.randomBytes(3).toString('hex')}.cast`);
     this.fd = fs.openSync(this.file, 'wx', 0o600);
-    this.append(JSON.stringify({ version: 2, width: cols, height: rows, timestamp: Math.floor(this.started / 1000), env: { TERM: 'xterm-256color' } }) + '\n');
+    this.append(JSON.stringify({ version: 2, width: cols, height: rows, timestamp: Math.floor(this.started / 1000), env: { TERM: 'xterm-256color' } }) + '\n', 'h');
   }
-  private append(line: string): void {
-    if (this.fd === null) return;
+  // Input and output have separate budgets of MAX_RECORDING_BYTES each: a player who floods output cannot push later
+  // keystrokes out of the record. The header is written unmetered.
+  private append(line: string, kind: 'i' | 'o' | 'h'): void {
+    if (this.fd === null || this.failed) return;
     const n = Buffer.byteLength(line);
-    if (this.written + n > MAX_RECORDING_BYTES) {
-      if (!this.truncated) {
-        this.truncated = true;
-        fs.writeSync(this.fd, JSON.stringify([(Date.now() - this.started) / 1000, 'x', 'recording truncated: size cap reached']) + '\n');
-      }
-      return;
-    }
     try {
+      if (kind !== 'h') {
+        if (this.written[kind] + n > MAX_RECORDING_BYTES) {
+          if (!this.truncatedKinds[kind]) {
+            this.truncatedKinds[kind] = true;
+            this.truncated = true;
+            fs.writeSync(this.fd, JSON.stringify([(Date.now() - this.started) / 1000, 'x', `recording truncated: ${kind === 'i' ? 'input' : 'output'} size cap reached`]) + '\n');
+          }
+          return;
+        }
+        this.written[kind] += n;
+      }
       fs.writeSync(this.fd, line);
-      this.written += n;
     } catch {
       this.failed = true; // disk full / file removed: the bridge ends the session rather than run it unrecorded
     }
   }
   input(data: string): void {
     this.bytesIn += Buffer.byteLength(data);
-    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'i', data]) + '\n');
+    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'i', data]) + '\n', 'i');
   }
   output(data: Buffer): void {
     this.bytesOut += data.length;
-    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'o', data.toString('utf8')]) + '\n');
+    // StringDecoder carries an incomplete multibyte sequence over to the next chunk instead of emitting U+FFFD.
+    this.append(JSON.stringify([(Date.now() - this.started) / 1000, 'o', this.decoder.write(data)]) + '\n', 'o');
   }
   close(): void {
     if (this.fd === null) return;

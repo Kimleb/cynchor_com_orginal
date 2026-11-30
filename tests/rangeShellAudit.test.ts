@@ -59,6 +59,24 @@ test('SessionRecorder stores raw input and output verbatim, owner-only, and stop
     assert.equal(big.truncated, true);
     assert.ok(fs.statSync(big.file).size <= MAX_RECORDING_BYTES + 200, 'file stays within the cap (plus the marker line)');
     assert.match(fs.readFileSync(big.file, 'utf8').trim().split('\n').pop()!, /"x".*truncated/);
+    // flood output past the cap, then type: the later keystrokes must still be recorded (separate budgets)
+    const fl = new SessionRecorder('match_flood', 'user_1', 100, 30);
+    const ob = Buffer.alloc(1024 * 1024, 0x79);
+    for (let i = 0; i < 10; i++) fl.output(ob);
+    fl.input('cat /etc/shadow\r');
+    fl.close();
+    assert.equal(fl.failed, false);
+    const fev = fs.readFileSync(fl.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.ok(fev.some((e) => e[1] === 'x' && /output/.test(e[2])), 'output truncation is marked');
+    assert.ok(fev.some((e) => e[1] === 'i' && e[2] === 'cat /etc/shadow\r'), 'input after an output flood is still recorded');
+    // a multibyte character split across two chunks is preserved
+    const sp = new SessionRecorder('match_utf8', 'user_1', 100, 30);
+    const euro = Buffer.from('€');
+    sp.output(euro.subarray(0, 1));
+    sp.output(euro.subarray(1));
+    sp.close();
+    const joined = fs.readFileSync(sp.file, 'utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l)[2]).join('');
+    assert.equal(joined, '€');
     assert.throws(() => fs.closeSync(fs.openSync(r.file, 'wx')), /EEXIST/, 'recording files are created exclusively (never overwritten)');
   } finally {
     delete process.env.RANGE_SESSION_LOG_DIR;
