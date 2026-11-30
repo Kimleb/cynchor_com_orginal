@@ -155,10 +155,26 @@ test('Red shells of one match cannot reach each other (TCP, name resolution, ICM
     await dock.removeContainer(probe2).catch(() => {});
   }
 });
-test('the shell image ships the required tooling', { timeout: 120_000 }, async () => {
+test('the shell image ships the required tooling, at exactly the pinned versions, and the tools run', { timeout: 600_000 }, async () => {
   const id = await shell.startShell(A, 'red_player_1');
-  const run = async (cmd: string) => (await sh(id, cmd)).exitCode;
-  for (const bin of ['nmap', 'curl', 'nc', 'sqlmap', 'hydra', 'ffuf', 'python3', 'nano']) assert.equal(await run(`command -v ${bin}`), 0, `${bin} installed`);
-  assert.equal(await run('python3 -c "import requests, scapy"'), 0, 'python3 has requests and scapy');
-  assert.equal(await run('sqlmap --version'), 0);
+  const run = async (cmd: string) => sh(id, cmd);
+  for (const bin of ['nmap', 'curl', 'nc', 'sqlmap', 'hydra', 'ffuf', 'python3', 'nano']) assert.equal((await run(`command -v ${bin}`)).exitCode, 0, `${bin} installed`);
+  // The installed versions are the pinned ones (Dockerfile apk pins, requirements.txt pip pins).
+  const dockerfile = fs.readFileSync('range-target-shell/Dockerfile', 'utf8');
+  const pins = Array.from(dockerfile.matchAll(/\b([a-z0-9][a-z0-9+_.-]*)=(\d[\w.+~-]*-r\d+)\b/g)).map((m) => `${m[1]}-${m[2]}`);
+  assert.ok(pins.length >= 11, 'apk pins found');
+  const installed = (await run('apk list -I 2>/dev/null')).output;
+  for (const p of pins) assert.ok(installed.split('\n').some((l) => l.startsWith(`${p} `)), `apk package ${p} installed at the pinned version`);
+  const want = fs.readFileSync('range-target-shell/requirements.txt', 'utf8').split('\n').filter(Boolean).sort();
+  const have = (await run('pip freeze 2>/dev/null')).output.split('\n').filter(Boolean).sort();
+  assert.deepEqual(have, want, 'pip freeze equals requirements.txt');
+  // Each tool actually runs (not just present on PATH).
+  const checks: Array<[string, RegExp]> = [
+    ['nmap --version', /Nmap version 7\.99/], ['curl --version', /curl 8\.23\.0/], ['hydra -h 2>&1 | head -1', /Hydra v9\.6/],
+    ['ffuf -V', /ffuf version: 2\.1\.0/], ['nano --version', /GNU nano.*9\.3/], ['sqlmap --version', /1\.10\.11/],
+    ['python3 -c "import requests, scapy; print(requests.__version__, scapy.VERSION)"', /^2\.34\.2 2\.8\.0/],
+    ['echo ping | nc -l -p 9100 >/dev/null 2>&1 & sleep 1; nc -z -w 2 127.0.0.1 9100 && echo NC-OK', /NC-OK/],
+    ['nmap -p 8080 127.0.0.1', /8080\/tcp (open|closed)/],
+  ];
+  for (const [cmd, re] of checks) { const r = await run(cmd); assert.match(r.output, re, `${cmd} -> ${r.output.slice(0, 200)}`); }
 });
