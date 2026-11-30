@@ -83,8 +83,28 @@ test('a Red shell reaches only its own match target, nothing else', { timeout: 6
   // Other match: target and shell.
   assert.equal(await tcp(ipTargetB, 8080), false, 'must not reach match B target');
   assert.equal((await sh(shellA, `curl -s -m 3 http://${ipTargetB}:8080/healthz`)).exitCode === 0, false);
-  assert.equal(await tcp(ipShellB, 22), false, 'must not reach match B shell');
-  assert.equal((await sh(shellA, `ping -c1 -W2 ${ipShellB} >/dev/null 2>&1`)).exitCode === 0, false, 'no ICMP to match B shell');
+  // An SSH-style listener on match B's shell (2222: shells have no CAP_NET_BIND_SERVICE, so 22 itself cannot be bound) is REAL (control: the shell itself connects to it), so a failure from
+  // shell A can only be the network, and the failure mode must be a timeout/unreachable, not a missing binary or typo.
+  await listen(shellB, 2222);
+  let listening = false;
+  for (let i = 0; i < 10 && !listening; i++) { listening = (await sh(shellB, `nc -z -w 2 ${ipShellB} 2222`)).exitCode === 0; if (!listening) await new Promise((r) => setTimeout(r, 300)); }
+  assert.equal(listening, true, 'control: port 2222 on match B shell is open from inside that shell');
+  const cross = await sh(shellA, `nc -zv -w 3 ${ipShellB} 2222 2>&1`);
+  assert.notEqual(cross.exitCode, 0, 'must not reach match B shell on 2222');
+  assert.match(cross.output, /timed out|unreachable/i, `denied by the network (got: ${cross.output.trim()})`);
+  assert.doesNotMatch(cross.output, /succeeded|open/i);
+  // ICMP to the other match's shell: a NET_RAW probe on shell A's network (real shells hold no capabilities, so ping
+  // there would fail regardless of the network). Controls first: the same probe can ping its own target.
+  const probeA = await probeOn((await netsOf(shellA))[0], `range-probe-${unique}-x`);
+  try {
+    assert.equal(await pingOk(probeA, ipTargetA), true, 'control: probe can ping its own target');
+    assert.equal(await pingOk(probeA, ipShellB), false, 'no ICMP to match B shell');
+    const out = (await sh(probeA, `ping -c1 -W2 ${ipShellB} 2>&1`)).output;
+    assert.match(out, /unreachable|100% packet loss/i, `ICMP dropped by the network (got: ${out.trim()})`);
+    assert.doesNotMatch(out, /permission denied|not found/i);
+  } finally {
+    await dock.removeContainer(probeA).catch(() => {});
+  }
   // Host: gateway and every non-loopback host address, on a port where the host really listens.
   const gw = (await sh(shellA, "ip route | awk '/default/ {print $3}'")).output.trim();
   const targets = new Set<string>(['10.0.2.2', '169.254.1.2', 'host.containers.internal']);
