@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { inspectClaimToken } from '@/lib/db';
 import { Badge } from '@/components/common/Badge';
 import { XCircle, ArrowRight } from 'lucide-react';
+import { AmbientTerminalLayer } from '@/components/dashboard/AmbientTerminalLayer';
 import { ClaimForm } from './ClaimForm';
 
 export const dynamic = 'force-dynamic';
@@ -17,19 +18,23 @@ export default async function ClaimPage({ params }: ClaimPageProps) {
 
   if (check.valid) {
     return (
-      <div className="min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6 bg-bg text-text">
-        <ClaimForm
-          token={token}
-          initialUsername={check.username || ''}
-          purpose={check.purpose || 'CLAIM'}
-        />
+      <div className="relative min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6 text-text">
+        <AmbientTerminalLayer />
+        <div className="relative z-10 w-full flex justify-center">
+          <ClaimForm
+            token={token}
+            initialUsername={check.username || ''}
+            purpose={check.purpose || 'CLAIM'}
+          />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-[80vh] flex items-center justify-center py-12 px-4 sm:px-6 bg-bg text-text">
-      <div className="w-full max-w-md bg-surface p-8 rounded-2xl border border-border shadow-xl text-center space-y-4">
+    <div className="relative min-h-[80vh] flex items-center justify-center py-12 px-4 sm:px-6 text-text">
+      <AmbientTerminalLayer />
+      <div className="relative z-10 w-full max-w-md bg-surface p-8 rounded-2xl border border-border shadow-xl text-center space-y-4">
         <div className="flex justify-center">
           <Badge type="v1" />
         </div>
