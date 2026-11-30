@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { Logo } from '@/components/brand/Logo';
 import { Badge } from '@/components/common/Badge';
 import { PlayerAvatar } from '@/components/dashboard/PlayerAvatar';
+import { AmbientTerminalLayer } from '@/components/dashboard/AmbientTerminalLayer';
 import {
   LayoutDashboard,
   Layers,
@@ -64,7 +65,8 @@ export function DashboardShell({
   const isActive = (matches: string[]) => matches.some((m) => pathname === m || pathname.startsWith(`${m}/`));
 
   return (
-    <div className="min-h-screen flex flex-col bg-bg text-text">
+    <div className="relative min-h-screen flex flex-col bg-bg text-text">
+      <AmbientTerminalLayer />
       {/* Persistent Top Header */}
       <header className="sticky top-0 z-40 w-full bg-surface/90 backdrop-blur-md border-b border-border">
         <div className="bg-bg/90 border-b border-border py-1 px-4 text-xs text-muted">
@@ -173,7 +175,7 @@ export function DashboardShell({
       </header>
 
       {/* Main Content + Desktop Sidebar */}
-      <div className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex gap-6 lg:gap-8">
+      <div className="relative z-10 flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex gap-6 lg:gap-8">
         <aside className="hidden lg:block w-56 shrink-0">
           <nav aria-label="Dashboard navigation" className="sticky top-28 space-y-1.5">
             <div className="px-3 pb-2 text-[10px] font-mono uppercase tracking-widestlabel text-muted">
