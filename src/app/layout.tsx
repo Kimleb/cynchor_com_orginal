@@ -3,6 +3,7 @@ import localFont from 'next/font/local';
 import './globals.css';
 import { Header } from '@/components/common/Header';
 import { Footer } from '@/components/common/Footer';
+import { AmbientTerminalLayer } from '@/components/dashboard/AmbientTerminalLayer';
 
 const inter = localFont({
   src: '../../public/fonts/inter-latin-variable.woff2',
@@ -57,9 +58,12 @@ export default function RootLayout({
   return (
     <html lang="en" className={`dark bg-bg ${inter.variable} ${lexend.variable}`}>
       <body className="min-h-screen flex flex-col bg-bg text-text font-sans selection:bg-teal/30 selection:text-white">
+        <AmbientTerminalLayer />
         <Header />
-        <main className="flex-1 flex flex-col">{children}</main>
-        <Footer />
+        <main className="relative z-10 flex-1 flex flex-col">{children}</main>
+        <div className="relative z-10 mt-auto">
+          <Footer />
+        </div>
       </body>
     </html>
   );

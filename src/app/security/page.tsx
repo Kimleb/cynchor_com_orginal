@@ -67,7 +67,7 @@ export default function SecurityPage() {
   };
 
   return (
-    <div className="relative bg-[#09090B] text-text min-h-screen py-8 sm:py-12 selection:bg-teal/30 selection:text-white overflow-hidden">
+    <div className="relative text-text min-h-screen py-8 sm:py-12 selection:bg-teal/30 selection:text-white overflow-hidden">
       <PageEffects />
       <div className="cy-grid-bg no-print" aria-hidden="true" />
       {/* Print Stylesheet */}

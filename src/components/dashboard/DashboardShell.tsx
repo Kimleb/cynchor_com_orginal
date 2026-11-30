@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation';
 import { Logo } from '@/components/brand/Logo';
 import { Badge } from '@/components/common/Badge';
 import { PlayerAvatar } from '@/components/dashboard/PlayerAvatar';
-import { AmbientTerminalLayer } from '@/components/dashboard/AmbientTerminalLayer';
 import {
   LayoutDashboard,
   Layers,
@@ -65,8 +64,7 @@ export function DashboardShell({
   const isActive = (matches: string[]) => matches.some((m) => pathname === m || pathname.startsWith(`${m}/`));
 
   return (
-    <div className="relative min-h-screen flex flex-col bg-bg text-text">
-      <AmbientTerminalLayer />
+    <div className="relative min-h-screen flex flex-col text-text">
       {/* Persistent Top Header */}
       <header className="sticky top-0 z-40 w-full bg-surface/90 backdrop-blur-md border-b border-border">
         <div className="bg-bg/90 border-b border-border py-1 px-4 text-xs text-muted">

@@ -224,7 +224,7 @@ export const INDIVIDUALS_CONTENT = {
       unlocks: 'Adversary campaign attribution, live Red vs Blue live-fire scenarios, custom range scenario authoring',
     },
   ],
-  ladderDisclaimer: 'Rank names and tier levels are gamification progression markers only, not formal industry credentials or job placement guarantees.',
+  ladderDisclaimer: 'Rank names and tier levels are simulation progression markers only, not formal industry credentials or job placement guarantees.',
   dayOnTheRange: [
     {
       step: 1,

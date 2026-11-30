@@ -129,7 +129,7 @@ export default function ProductPage() {
   const currentAudience = PRODUCT_CONTENT.audiences.find((a) => a.id === activeAudienceTab) || PRODUCT_CONTENT.audiences[0];
 
   return (
-    <div className="relative bg-[#09090B] text-text min-h-screen py-10 sm:py-16 selection:bg-teal/30 selection:text-white overflow-hidden">
+    <div className="relative text-text min-h-screen py-10 sm:py-16 selection:bg-teal/30 selection:text-white overflow-hidden">
       <PageEffects />
       <div className="cy-grid-bg" aria-hidden="true" />
       <div className="container mx-auto px-4 sm:px-6 max-w-7xl space-y-20 relative z-10">

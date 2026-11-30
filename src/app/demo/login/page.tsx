@@ -19,7 +19,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   }
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6 bg-bg">
+    <div className="min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6">
       <Suspense fallback={<div className="text-xs text-muted">Loading gateway...</div>}>
         <LoginForm />
       </Suspense>

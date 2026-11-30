@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function AboutPage() {
   return (
-    <div className="bg-bg text-text py-12 sm:py-16 relative overflow-hidden">
+    <div className="text-text py-12 sm:py-16 relative overflow-hidden">
       <PageEffects />
       <div className="cy-grid-bg" aria-hidden="true" />
       <ConcentricWatermark className="top-12 -right-48" />
@@ -50,13 +50,30 @@ export default function AboutPage() {
               Anchoring cyber defense in practical reality
             </h2>
             <p className="text-muted leading-relaxed">
-              Traditional cyber training relies on static quizzes or disconnected puzzles
-              that fail to replicate true operational pressure. Cynchor was built
-              to provide authentic environments where operators face real adversarial tactics.
+              Traditional cybersecurity training often focuses on theory, isolated
+              exercises, and simulated challenges that do not fully reflect real industry
+              environments.
             </p>
             <p className="text-muted leading-relaxed">
-              From our on-premises Cynchor training range (V1) to our upcoming cloud-hosted platform (V2),
-              every component replicates authentic network topologies without risking production assets.
+              <strong>
+                Cynchor bridges this gap by bringing hands-on, industry-standard
+                cybersecurity practices into realistic working environments.
+              </strong>
+            </p>
+            <p className="text-muted leading-relaxed">
+              Through Cynchor Ranges, we provide practical experiences where students,
+              aspiring professionals, and experienced practitioners work with
+              industry-relevant tools, technologies, and workflows to understand, identify,
+              investigate, and respond to real-world security challenges.
+            </p>
+            <p className="text-muted leading-relaxed">
+              From offensive security and vulnerability assessment to security
+              monitoring, threat detection, and incident response, our focus is on
+              developing practical skills that translate into workplace readiness.
+            </p>
+            <p className="text-muted leading-relaxed">
+              We believe cybersecurity skills are built through practice, not theory
+              alone.
             </p>
           </div>
 

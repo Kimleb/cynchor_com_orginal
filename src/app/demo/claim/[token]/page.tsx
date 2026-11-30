@@ -17,7 +17,7 @@ export default async function ClaimPage({ params }: ClaimPageProps) {
 
   if (check.valid) {
     return (
-      <div className="min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6 bg-bg text-text">
+      <div className="min-h-[85vh] flex items-center justify-center py-12 px-4 sm:px-6 text-text">
         <ClaimForm
           token={token}
           initialUsername={check.username || ''}
@@ -28,7 +28,7 @@ export default async function ClaimPage({ params }: ClaimPageProps) {
   }
 
   return (
-    <div className="min-h-[80vh] flex items-center justify-center py-12 px-4 sm:px-6 bg-bg text-text">
+    <div className="min-h-[80vh] flex items-center justify-center py-12 px-4 sm:px-6 text-text">
       <div className="w-full max-w-md bg-surface p-8 rounded-2xl border border-border shadow-xl text-center space-y-4">
         <div className="flex justify-center">
           <Badge type="v1" />

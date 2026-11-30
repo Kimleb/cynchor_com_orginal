@@ -31,7 +31,7 @@ import { StatRow } from '@/components/home/StatCountUp';
 export default function HomePage() {
 
   return (
-    <div className="bg-bg text-text relative overflow-hidden">
+    <div className="text-text relative overflow-hidden">
       <PageEffects />
 
       {/* SECTION 3.1: HERO WITH LAPTOP & GAMIFIED EVENT */}
@@ -76,7 +76,7 @@ export default function HomePage() {
               {/* Confident, short voice */}
               <Reveal variant="fade-up" delay={120}>
                 <p className="text-sm sm:text-base text-muted leading-relaxed">
-                  Cynchor puts red and blue teams in a live, gamified cyber range.
+                  Cynchor puts red and blue teams in a live cybersecurity simulation.
                   Attack, defend, and learn by doing.
                 </p>
               </Reveal>
