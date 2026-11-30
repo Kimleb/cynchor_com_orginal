@@ -5,6 +5,38 @@ const express = require('express');
 const crypto = require('node:crypto');
 const { openDb, sha } = require('./db');
 
+const START_TIME = Date.now();
+
+// --- VULNERABILITY 5 helpers: hand-rolled JWT, HMAC-SHA256 only, plus a deliberate alg:none bypass.
+// Hardcoded/weak secret on purpose (T1606 Forge Web Credentials). No npm dependency added.
+const JWT_WEAK_SECRET = 'fintechcorp-dev-secret';
+const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlDecode = (s) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+function signJwt(payload, secret) {
+  const header = { alg: 'HS256', typ: 'JWT' };
+  const h = b64url(JSON.stringify(header));
+  const p = b64url(JSON.stringify(payload));
+  const sig = b64url(crypto.createHmac('sha256', secret).update(`${h}.${p}`).digest());
+  return `${h}.${p}.${sig}`;
+}
+// Deliberately weak verifier: accepts alg:none with no signature at all, and otherwise checks HMAC
+// against the hardcoded secret above instead of a per-deployment one. Both are the deliberate flaw.
+function verifyJwtWeak(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [h, p, s] = parts;
+  let header;
+  try { header = JSON.parse(b64urlDecode(h).toString('utf8')); } catch { return null; }
+  if (String(header.alg).toLowerCase() === 'none') {
+    // alg:none bypass: no signature check whatsoever.
+    try { return JSON.parse(b64urlDecode(p).toString('utf8')); } catch { return null; }
+  }
+  if (header.alg !== 'HS256') return null;
+  const expected = b64url(crypto.createHmac('sha256', JWT_WEAK_SECRET).update(`${h}.${p}`).digest());
+  if (expected !== s) return null;
+  try { return JSON.parse(b64urlDecode(p).toString('utf8')); } catch { return null; }
+}
+
 function createApp(db) {
   const app = express();
   app.disable('x-powered-by');
@@ -21,11 +53,18 @@ function createApp(db) {
   const cookieSid = (req) => /(?:^|;\s*)fc_sid=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
   const sessionOf = (req) => sessions.get(cookieSid(req));
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // VULNERABILITY 5: JWT/session tampering (T1606 Forge Web Credentials). A second, parallel auth path
+  // alongside the fc_sid cookie above: any protected route also accepts `Authorization: Bearer <jwt>`,
+  // verified by verifyJwtWeak, which accepts alg:none with no signature check and otherwise trusts a
+  // hardcoded secret. The cookie flow is untouched.
+  const bearerToken = (req) => /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
   const needLogin = (req, res, next) => {
     const s = sessionOf(req);
-    if (!s) return res.status(401).json({ error: 'login required' });
-    req.user = s;
-    next();
+    if (s) { req.user = s; return next(); }
+    const tok = bearerToken(req);
+    const claims = tok ? verifyJwtWeak(tok) : null;
+    if (claims && claims.username) { req.user = claims; return next(); }
+    return res.status(401).json({ error: 'login required' });
   };
   const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
 <style>body{font-family:system-ui;background:#0b1220;color:#e6edf3;max-width:640px;margin:3rem auto}input,button{padding:.5rem;margin:.25rem 0}</style></head>
@@ -33,17 +72,42 @@ function createApp(db) {
 
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
+  // Recon surface: a harmless, unauthenticated status endpoint (version/uptime/build info only, no
+  // secrets or PII) so nmap service detection and ffuf/gobuster path enumeration have real attack
+  // surface to find beyond the hidden admin routes.
+  app.get('/status', (_req, res) => {
+    res.json({ service: 'fintechcorp.local', version: '1.0.0', uptimeSeconds: Math.floor((Date.now() - START_TIME) / 1000) });
+  });
+  // Small internal API surface, distinct from /internal/admin/*, also read-only and harmless, to
+  // widen the discoverable endpoint set for scanning/enumeration.
+  app.get('/internal/api/health-detailed', (_req, res) => {
+    res.json({ ok: true, service: 'fintechcorp.local', db: 'up', uptimeSeconds: Math.floor((Date.now() - START_TIME) / 1000) });
+  });
+
   app.get('/', (req, res) => {
     const s = sessionOf(req);
     if (s) return res.send(page('Home', `<p>Signed in as ${esc(s.username)}.</p><p>Your account: <a href="/account/${s.accountId}">/account/${s.accountId}</a></p>`));
     res.send(page('Sign in', `<form method="post" action="/login"><input name="username" placeholder="username"><br><input name="password" type="password" placeholder="password"><br><button>Sign in</button></form>`));
   });
 
-  // VULNERABILITY 1: SQL injection in login (MITRE ATT&CK T1190).
-  // This is the ONE deliberate exception in the repository to "parameterized queries only":
-  // the query below concatenates user input on purpose so range players can exploit it.
-  // DELIBERATELY-VULNERABLE-SQL: never copy this pattern into the main Cynchor app (src/).
+  // VULNERABILITY 6: login rate-limit/brute-force weakness (T1110.001 Brute Force: Password Guessing).
+  // The only throttle is per `X-Forwarded-For` header value, which the caller fully controls, so it is
+  // trivially bypassed by sending a different header per attempt (or omitting it) - hydra's
+  // http-post-form module can genuinely brute-force a weak password within a bounded wordlist. The
+  // seeded user `guest`/`guest` (see seed() in db.js) is the intentionally crackable account for this.
+  const loginAttemptsByHeader = new Map();
+  // Deliberately generous (not a real throttle): high enough that a normal brute-force/scan run never
+  // trips it even under one header value, and trivially bypassed anyway by varying X-Forwarded-For.
+  const LOGIN_RATE_LIMIT = 2000; // per X-Forwarded-For value
   app.post('/login', (req, res) => {
+    const fwdKey = String(req.headers['x-forwarded-for'] || 'unspecified');
+    const attempts = (loginAttemptsByHeader.get(fwdKey) || 0) + 1;
+    loginAttemptsByHeader.set(fwdKey, attempts);
+    if (attempts > LOGIN_RATE_LIMIT) return res.status(429).json({ error: 'too many attempts' });
+    // VULNERABILITY 1: SQL injection in login (MITRE ATT&CK T1190).
+    // This is the ONE deliberate exception in the repository to "parameterized queries only":
+    // the query below concatenates user input on purpose so range players can exploit it.
+    // DELIBERATELY-VULNERABLE-SQL: never copy this pattern into the main Cynchor app (src/).
     const username = String(req.body?.username ?? '');
     const password = String(req.body?.password ?? '');
     const sql = "SELECT username, role FROM users WHERE username = '" + username + "' AND password_hash = '" + sha(password) + "'";
@@ -53,12 +117,19 @@ function createApp(db) {
     } catch (e) {
       return res.status(500).json({ error: 'database error', detail: String(e.message) });
     }
-    if (!row) return res.status(401).json({ error: 'invalid credentials' });
+    // 400, not 401: a bare 401 here makes hydra's http-post-form module misfire (it treats any 401
+    // anywhere in the exchange as "this is HTTP Basic Auth, wrong module" and aborts, even though this
+    // is a plain JSON form). Using 400 keeps hydra's brute-force module genuinely usable against this
+    // intentionally weak rate limit (VULNERABILITY 6) without changing what the failure means.
+    if (!row) return res.status(400).json({ error: 'invalid credentials' });
     const acct = db.prepare('SELECT id FROM accounts WHERE owner_username = ?').get(row.username);
     const sid = crypto.randomBytes(16).toString('hex');
-    sessions.set(sid, { username: row.username, role: row.role, accountId: acct ? acct.id : null });
+    const claims = { username: row.username, role: row.role, accountId: acct ? acct.id : null };
+    sessions.set(sid, claims);
     res.setHeader('Set-Cookie', `fc_sid=${sid}; Path=/; HttpOnly; SameSite=Lax`);
-    res.json({ ok: true, username: row.username, accountId: acct ? acct.id : null });
+    // Parallel auth path for VULNERABILITY 5 below: a legitimately-signed JWT is also issued here so
+    // the Bearer-token path has a genuine, intended use, not just the deliberate bypass.
+    res.json({ ok: true, username: row.username, accountId: acct ? acct.id : null, token: signJwt(claims, JWT_WEAK_SECRET) });
   });
 
   // VULNERABILITY 2: IDOR. Any logged-in user can read or modify any account (T1213 for reads).
@@ -155,4 +226,4 @@ if (require.main === module) {
   start(port).on('listening', () => console.log(`fintechcorp.local target listening on ${port}`));
 }
 
-module.exports = { createApp, start };
+module.exports = { createApp, start, signJwt, verifyJwtWeak, JWT_WEAK_SECRET, b64url };

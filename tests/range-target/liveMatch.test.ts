@@ -74,7 +74,7 @@ test('a real match runs from queue pairing to boss-exploit end and leaves nothin
     assert.equal(t1.status, 'scored');
     if (t1.status !== 'scored') return;
     assert.equal(t1.vault, 50_000_000);
-    assert.ok(t1.landed.includes('sqli-login') && t1.landed.length === 5, `all five open at the start: ${t1.landed}`);
+    assert.ok(t1.landed.includes('sqli-login') && t1.landed.length === 7, `all seven open at the start: ${t1.landed}`);
     assert.equal(dbm.getRangeMatch(sessionId)?.vault_balance_cents, 50_000_000);
     const feed1 = lobby.getRangeEvents(sessionId, 'SPECTATOR', 0);
     assert.ok(feed1.some((e) => e.action === 'RANGE_EXPLOIT_LANDED' && e.details.includes('exploit=sqli-login')));

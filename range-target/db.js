@@ -33,6 +33,9 @@ function initSchema(db) {
   `);
 }
 
+// VULNERABILITY 6 (server.js: login rate-limit/brute-force weakness, T1110.001): the seeded user
+// `guest` has a short, guessable password equal to its own username ("guest"), on purpose, so it is
+// crackable by hydra's http-post-form module within a small bounded wordlist in a test time budget.
 function seed(db) {
   if (process.env.NODE_ENV === 'production') return;
   if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c > 0) return;

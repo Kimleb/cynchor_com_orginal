@@ -6,7 +6,7 @@ const MAX_BODY = 256 * 1024;
 const REQUEST_SCRIPT = `
 const http = require('http');
 const o = JSON.parse(process.argv[1]);
-const headers = { ...(o.cookie ? { cookie: o.cookie } : {}) };
+const headers = { ...(o.cookie ? { cookie: o.cookie } : {}), ...(o.authHeader ? { authorization: o.authHeader } : {}) };
 let data = null;
 if (o.body !== undefined) { data = Buffer.from(typeof o.body === 'string' ? o.body : JSON.stringify(o.body)); headers['content-type'] = o.contentType || 'application/json'; headers['content-length'] = data.length; }
 const req = http.request({ host: '127.0.0.1', port: 8080, method: o.method, path: o.path, headers, timeout: 4000 }, (res) => {
@@ -19,7 +19,7 @@ req.on('error', (e) => { console.log(JSON.stringify({ error: String(e.message) }
 if (data) req.write(data);
 req.end();
 `;
-export type ProxyRequest = { method: 'GET' | 'POST'; path: string; body?: unknown; cookie?: string };
+export type ProxyRequest = { method: 'GET' | 'POST'; path: string; body?: unknown; cookie?: string; authHeader?: string };
 export type ProxyResult = { status: number; contentType: string; body: string; setCookie: string[] };
 export async function requestTarget(containerId: string, req: ProxyRequest): Promise<ProxyResult> {
   const r = await execInContainer(containerId, ['node', '-e', REQUEST_SCRIPT, JSON.stringify(req)]);
@@ -30,8 +30,8 @@ export async function requestTarget(containerId: string, req: ProxyRequest): Pro
   return { status: parsed.status, contentType: parsed.contentType, body: parsed.body, setCookie: parsed.setCookie };
 }
 export function containerTransport(containerId: string): Transport {
-  return async (method, path, body, cookie): Promise<TargetResponse> => {
-    const r = await requestTarget(containerId, { method, path, body, cookie });
+  return async (method, path, body, cookie, authHeader): Promise<TargetResponse> => {
+    const r = await requestTarget(containerId, { method, path, body, cookie, authHeader });
     let json: any = null;
     try { json = JSON.parse(r.body); } catch { /* not JSON */ }
     return { status: r.status, json, text: r.body, cookie: (r.setCookie[0] || '').split(';')[0] };

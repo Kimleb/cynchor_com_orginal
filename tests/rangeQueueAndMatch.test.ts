@@ -116,6 +116,7 @@ function fakeTarget(state: { vault: number; patched: boolean; healthy: boolean }
     if (state.patched) return reply(403, { error: 'patched' });
     if (path === '/login') return reply(200, { ok: true, username: (body as { username: string }).username.startsWith('alex') ? 'alex' : 'guest' });
     if (path === '/account/2') return reply(200, { owner_username: 'jordan' });
+    if (path === '/account/3') return reply(200, { owner_username: 'guest' });
     if (path === '/transfer') return reply(200, { ok: true });
     if (path === '/internal/admin/accounts') return reply(200, { accounts: [] });
     if (path === '/internal/admin/vault' && method === 'POST') return reply(400, { error: 'valid toId required' });
@@ -134,20 +135,23 @@ test('scorer reads the vault, credits the Red player, records BLOCKED after a pa
   recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[0], details: 'POST /login -> 200' });
   state.vault = 49_000_000;
   const t1 = await scoreTick(sessionId, deps);
-  assert.equal(t1.status === 'scored' && t1.vault === 49_000_000 && t1.landed.length === 5, true);
+  assert.equal(t1.status === 'scored' && t1.vault === 49_000_000 && t1.landed.length === 7, true);
   assert.equal(getRangeMatch(sessionId)?.vault_balance_cents, 49_000_000);
+  // The one proxied "POST /login -> 200" row matches both sqli-login and login-bruteforce's path pattern,
+  // and both checks genuinely land against this fake target, so the player is credited for both.
   const landed = getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED');
-  assert.equal(landed.length, 1);
-  assert.match(landed[0].details, /exploit=sqli-login/);
+  assert.equal(landed.length, 2);
+  assert.ok(landed.some((e) => e.details.includes('exploit=sqli-login')));
+  assert.ok(landed.some((e) => e.details.includes('exploit=login-bruteforce')));
   await scoreTick(sessionId, deps);
-  assert.equal(getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED').length, 1, 'no duplicate credit');
+  assert.equal(getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED').length, 2, 'no duplicate credit');
   // Blue patches; the next probes see every exploit blocked.
   recordRangeEvent({ matchId: sessionId, scope: 'BLUE', action: 'RANGE_PATCH_APPLIED', userId: blue.users[0], details: 'patched server.js' });
   state.patched = true;
   const t2 = await scoreTick(sessionId, deps);
-  assert.equal(t2.status === 'scored' && t2.blocked.length === 5, true);
+  assert.equal(t2.status === 'scored' && t2.blocked.length === 7, true);
   const blocked = getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_BLOCKED');
-  assert.equal(blocked.length, 5);
+  assert.equal(blocked.length, 7);
   // Boss: the vault hits zero and the match ends in a Red win.
   recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: red.users[1], details: 'POST /internal/admin/vault -> 200' });
   state.vault = 0;
@@ -156,7 +160,7 @@ test('scorer reads the vault, credits the Red player, records BLOCKED after a pa
   assert.equal(getRangeMatch(sessionId)?.vault_balance_cents, 0);
   const summary = getRangeEvents(sessionId, 'SPECTATOR', 0).find((e) => e.action === 'RANGE_MATCH_ENDED');
   assert.ok(summary);
-  assert.match(summary.details, new RegExp(`winner=RED .*mvp_red=${red.users[1]}\\(1\\)|winner=RED .*mvp_red=${red.users[0]}\\(1\\)`));
+  assert.match(summary.details, new RegExp(`winner=RED .*mvp_red=${red.users[1]}\\(1\\)|winner=RED .*mvp_red=${red.users[0]}\\(2\\)`));
   assert.match(summary.details, new RegExp(`mvp_blue=${blue.users[0]}\\(1\\)`));
   assert.equal((getDb().prepare('SELECT status AS s FROM match_sessions WHERE id = ?').get(sessionId) as { s: string }).s, 'ENDED');
   assert.deepEqual(await scoreTick(sessionId, deps), { status: 'inactive' });

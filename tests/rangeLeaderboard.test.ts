@@ -37,7 +37,7 @@ test('unfiltered board counts both matches and lists them as filter options', ()
   assert.deepEqual(row(lb, b.blue.id), { team: b.blue.id, side: 'BLUE', played: 1, wins: 1 });
   assert.deepEqual(player(lb, a.red.name), { name: a.red.name, exploits: 2, patches: 0 });
   assert.ok(lb.filters.matches.some((m) => m.id === a.id) && lb.filters.matches.some((m) => m.id === b.id));
-  assert.equal(lb.filters.exploits.length, 5);
+  assert.equal(lb.filters.exploits.length, 7);
 });
 test('matchId restricts sessions, teams and players to that match', () => {
   const lb = buildLeaderboard({ matchId: a.id });

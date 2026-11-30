@@ -87,3 +87,64 @@ Append assumptions made during the red-blue-range work below.
 9. **No new unauthenticated route** is introduced anywhere: shell WS endpoint, Python detector control, and all new
    API routes go through `getCurrentUser()` + `getMatchAccess()` exactly like `proxy/route.ts` and `patch/route.ts` do
    today, with side derived from team membership, never from client input.
+
+## FEAT-001 (this session): new vulnerability classes in range-target/
+10. **Failed `/login` now returns 400, not 401, for invalid credentials.** hydra 9.5 (the version installed in this
+    sandbox, and the latest available via apt) hard-codes a check in its `http-post-form` module: if *any* response
+    in the exchange contains an HTTP/1.x 401 status line, hydra aborts the whole attack with "the target is using
+    HTTP auth, not a web form" and refuses to continue, regardless of the `F=`/`S=` condition string. There is no
+    documented, working bypass for this in hydra 9.5 (a `1=` optional parameter exists in hydra's upstream source to
+    set `code_401_is_failure`, but the installed 9.5-3 build's `parse_options` does not implement that `case`, so
+    `1=` only produces "no valid optional parameter type given"). Since the task requires hydra to be a "genuinely
+    usable tool, not decorative" against the brute-forceable `/login`, and 403/404 are equally special-cased by hydra
+    (treated as target-unreachable), the only status code in the 3xx/401/403/404 set hydra doesn't special-case is
+    left as 400. Changed `range-target/server.js`'s invalid-credentials response from `res.status(401)` to
+    `res.status(400)` and updated the one existing assertion of this (`tests/range-target/exploits.test.ts`) plus the
+    new tests accordingly. The missing-session-cookie 401 in `needLogin` (a different code path, for protected
+    routes, not `/login` itself) is untouched. This only affects `range-target/`, never the main Cynchor app.
+11. **Login rate limit threshold set generously high (2000 per `X-Forwarded-For` value), not a small number like 5.**
+    A low threshold is realistic for a "weak" limiter but makes sqlmap's own boolean-blind/UNION probing (which
+    issues 100-400+ requests per run against `/login`, all sharing the default "unspecified" `X-Forwarded-For`
+    bucket because sqlmap doesn't set that header) get rate-limited mid-scan and report false negatives. The
+    weakness being demonstrated (VULNERABILITY 6) is that the limiter is keyed by a client-controlled header and so
+    is trivially bypassed, not that the number itself is small; a high ceiling preserves that property while letting
+    sqlmap's and the test suite's own probing traffic complete. `tests/range-target/jwtAndBruteforce.test.ts` still
+    proves the bypass directly (varying the header across many failed attempts never trips a 429, and hydra's own
+    proof script in `tests/range-target/python/hydraBruteforce.py` never sends more than 5 requests regardless).
+12. **`checkJwtAlgNone` and `checkLoginBruteforce` (new in `src/lib/range-runtime/exploitChecks.ts`) share
+    `EXPLOIT_PATHS` regexes with existing exploits** (`login-bruteforce` reuses `^POST \/login`, the same pattern as
+    `sqli-login`; `jwt-alg-none` reuses `^(GET|POST) \/account\/`, the same pattern as `idor-account`). A single
+    proxied Red request can therefore land and credit more than one exploit id in the same scorer tick — this is
+    correct, not a bug: the two bugs really do share the same request surface. Updated the two existing tests that
+    asserted "exactly one landed/credited exploit" after a single login/account request
+    (`tests/rangeQueueAndMatch.test.ts`) to expect two, and bumped every hard-coded exploit-id count from 5 to 7
+    across `tests/rangeQueueAndMatch.test.ts`, `tests/range-target/liveMatch.test.ts`, and
+    `tests/rangeLeaderboard.test.ts` (the `EXPLOIT_IDS` list grew from 5 to 7 entries).
+13. **`Transport` (in `exploitChecks.ts`) grew a 5th optional parameter, `authHeader`**, threaded through
+    `targetHttp.ts`'s `containerTransport`/`requestTarget`/the in-container request script, and through both test
+    files' local `call()` helpers, so `checkJwtAlgNone` can send a forged `Authorization: Bearer <token>` header the
+    same way existing checks send a `cookie`. This is an additive, backward-compatible signature change (the new
+    parameter is optional and ignored by every existing check function).
+14. **sqlmap/hydra tool-proof scripts must be invoked with `spawn` (async), never `spawnSync`, from
+    `tests/range-target/toolProofs.test.ts`.** The range-target server under test runs in the same Node process as
+    the test (via `createApp(db).listen(...)`, matching every other file in `tests/range-target/`). `spawnSync`
+    blocks the entire Node event loop until the child exits, which starves that in-process HTTP server of any
+    ability to respond to the very requests sqlmap/hydra are sending it, so every request times out and the "tool"
+    sub-tests would hang for their full timeout and then fail. Using `child_process.spawn` with an explicit
+    `Promise`-wrapped `close` handler keeps the event loop free to service the target's HTTP server concurrently.
+15. **sqlmap and hydra were already installed in this sandbox** (`/bin/sqlmap`, `/bin/hydra`, hydra 9.5-3 via the
+    Parrot OS apt repo already configured in `/etc/apt/sources.list`) - no install step was needed, so the
+    `pip3 install --break-system-packages sqlmap` / `apt-get install -y hydra` fallback path in the FEAT-001 plan was
+    not exercised. `tests/range-target/toolProofs.test.ts` still skips (with `console.warn` + `t.skip`, not a silent
+    pass) if either binary is missing from `PATH` at test time, so the fast suite and any environment without these
+    tools stay unaffected.
+16. **JWT handling is hand-rolled with `node:crypto` only** (base64url encode/decode, HMAC-SHA256 sign/verify, plus
+    the deliberate `alg: none` bypass), per the FEAT-001 plan's "no new npm dependency" constraint; `signJwt`,
+    `verifyJwtWeak`, `JWT_WEAK_SECRET`, and `b64url` are exported from `range-target/server.js` for tests, alongside
+    the existing `createApp`/`start` exports.
+17. **MITRE technique for JWT/session tampering is T1606 Forge Web Credentials**, not T1552 Unsecured Credentials -
+    verified by fetching both live attack.mitre.org pages during this session. T1606's description ("Adversaries may
+    forge credential materials... session cookies, tokens... in order to gain access to web resources") matches
+    forging an `alg:none` or weak-secret-signed JWT exactly; T1552 covers finding/stealing *existing* stored
+    credentials (config files, GPP, bash history), not forging new ones. T1110.001 Brute Force: Password Guessing
+    was verified the same way for the login rate-limit weakness.
