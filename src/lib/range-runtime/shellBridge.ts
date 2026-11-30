@@ -27,6 +27,10 @@ function redeem(ticket: string | null): Ticket | null {
   return t !== undefined && t.expires > Date.now() ? t : null;
 }
 // Turns raw keystrokes into completed command lines (handles backspace, strips escape sequences).
+// Known limit: this reconstructs commands from the keystrokes the client actually sent, not from the shell's own
+// history. History recall (e.g. an up-arrow or Ctrl-R match) or multi-key tab completion can land here as a run of
+// escape sequences with no printable text, so the resulting audit line is incomplete or empty even though bash did
+// run a full command. See range-target/README.md's acceptance checklist for this as a documented, accepted limit.
 export class CommandLineBuffer {
   private buf = '';
   feed(data: string): string[] {
@@ -53,6 +57,10 @@ export async function openShellSession(
   onData: (d: Buffer) => void,
   onClose: () => void,
 ): Promise<ShellSession> {
+  // The ticket may be redeemed well after it was issued (TICKET_TTL_MS), by which point the match could have ended
+  // and the shell container been torn down; confirm it is still running right before handing over a PTY to it.
+  const info = await docker.inspectContainer(t.containerId);
+  if (info === null || !info.State.Running) throw new Error('shell container is no longer running');
   const exec = await docker.execTty(t.containerId, ['/bin/bash', '-l'], { user: 'hacker', env: ['TERM=xterm-256color', 'HOME=/home/hacker'], cols: 100, rows: 30 });
   const lines = new CommandLineBuffer();
   let closed = false;

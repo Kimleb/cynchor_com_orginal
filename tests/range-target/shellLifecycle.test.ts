@@ -93,6 +93,21 @@ test('command line buffer handles backspace and escape sequences', async () => {
   const b = new CommandLineBuffer();
   assert.deepEqual(b.feed('nmpa\x7f\x7fap -sV\x1b[A 10.0.0.2\r\r\nls\n'), ['nmap -sV 10.0.0.2', 'ls']);
 });
+test('a ticket for a container that is already gone is refused instead of opening a dead PTY', { timeout: 120_000 }, async () => {
+  const { WebSocket } = await import('ws');
+  const server = http.createServer((_q, r) => r.end('next'));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  bridge.attachShellWebSocket(server);
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const ticket = bridge.issueShellTicket(M, 'red_player_1', 'no-such-container-id');
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${bridge.SHELL_WS_PATH}?ticket=${ticket}`);
+    const closeCode = await new Promise<number>((res) => ws.on('close', (code) => res(code)));
+    assert.equal(closeCode, 1011, 'server closes the socket because the container no longer exists');
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
 test('ending the match destroys the shell with the target and network', { timeout: 300_000 }, async () => {
   assert.ok(await dock.inspectContainer(shellId));
   assert.equal(await orch.stopMatch(M), true);

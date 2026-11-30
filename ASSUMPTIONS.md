@@ -193,3 +193,26 @@ Append assumptions made during the red-blue-range work below.
 29. **Brute-force scoring:** `login-bruteforce` is a cheap idempotent probe (wrong password then right password), so the scorer runs it like every other check; no separate hydra-driven credit path was needed. Red is credited via the shared `POST /login` proxy-path regex.
 30. **Alert acknowledgements in scores:** shown in the After Action Report (`score.alertsAcknowledged`) and as an "Alerts acked" leaderboard column. Blue MVP is still decided by patches. The spectator view is unchanged because alerts are BLUE-scope and spectators only see ALL-scope rows.
 31. **Checklist source:** the spec's section 6 text was only partly available to this step, so the README checklist maps the requirements stated in spec sections 1-4 and the guardrails.
+32. **Gate-final fixes (convergence iteration):** fixed all four findings without changing user-visible behavior:
+    - B1/S1: `buildReport()` excluded `RANGE_ACCESS_LOG` from the 2000-row-capped timeline query (it's Blue's raw-log
+      display feed, not scoring/summary data) and switched the end-row lookup and score counts to separate, uncapped
+      queries, so a busy match's access-log flood can no longer push `RANGE_EXPLOIT_LANDED`/`RANGE_PATCH_APPLIED`/
+      `RANGE_ALERT_ACKNOWLEDGED`/`RANGE_MATCH_ENDED`/shell-command rows out of the report. Added
+      `tests/rangeReportAccessLogCap.test.ts` with 5000 access-log rows proving counts/reason/winner stay correct.
+    - S2: documented the known limitation (keystroke-based command audit can log history-recalled/tab-completed
+      commands incompletely) in `shellBridge.ts`'s `CommandLineBuffer` comment and in `range-target/README.md`'s
+      acceptance checklist, per the gate's own "or document the limit" option. No behavior change.
+    - S3: root-caused the suspected `pumpLogs` cursor flake: Podman (the engine this workspace actually runs,
+      confirmed via `DOCKER_HOST=unix:///run/user/1000/podman/podman.sock`) logs whole-second RFC3339 timestamps with
+      no sub-second fraction, so several log lines in the same second are byte-identical; the old `line > cursor`
+      strict string compare silently dropped every line at the cursor's own timestamp on the next poll. Fixed by
+      tracking `cursorSeen` (how many lines at the cursor's exact timestamp were already consumed) alongside
+      `cursor` in orchestrator.ts's `Live` type, so same-timestamp lines are counted, not dropped.
+    - S4: `openShellSession()` in `shellBridge.ts` now calls `docker.inspectContainer()` and checks `State.Running`
+      before opening the PTY, since a ticket (valid up to `TICKET_TTL_MS` = 30s after issue) can be redeemed after
+      the match ended and its shell container was torn down; the WebSocket upgrade already closes with 1011 on any
+      thrown error, so the existing failure path covers this. Added a `shellLifecycle.test.ts` case redeeming a
+      ticket for a nonexistent container id and asserting the socket closes with code 1011.
+    Ran: `rm -rf .next`; `npm test` -> 71/71; `npm run test:range-target` -> 34/34; `npm run build` -> succeeded;
+    `git diff --stat 3a00cf2b..HEAD` shows no `src/lib/session.ts`, `src/middleware.ts`, login/demo-login pages, or
+    marketing-page changes.

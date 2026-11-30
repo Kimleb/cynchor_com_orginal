@@ -49,6 +49,7 @@ Each spec requirement and the test that proves it. Run the container-dependent t
 | Shells are resource-limited and hardened like the target | `tests/range-target/shellLifecycle.test.ts` ("same hardening and limits") |
 | Shell reached only through the authenticated platform (ticketed WebSocket, no published port, 401 without a ticket) | `tests/range-target/shellLifecycle.test.ts` ("ticketed WebSocket") |
 | Every shell command is audited | `tests/range-target/shellLifecycle.test.ts` (`RANGE_SHELL_COMMAND` rows) |
+| Known limit: the audit buffer reconstructs commands from raw keystrokes (`CommandLineBuffer` in `shellBridge.ts`), so a history-recalled or tab-completed line can be logged incompletely or not at all; it only sees exactly what the terminal sent over the wire, not what the shell's own history ends up running | documented here and in `shellBridge.ts`; not covered by an automated test |
 | Shells are destroyed with the match, at end and at timeout | `tests/range-target/shellLifecycle.test.ts` ("ending the match destroys...", "past its timeout...") |
 | Recon surface, hidden paths, SQLi, IDOR, broken access control, transfer flaw, JWT tampering, brute force are real | `tests/range-target/exploits.test.ts`, `tests/range-target/jwtAndBruteforce.test.ts` |
 | The real tools exploit the target (sqlmap on the login form, hydra brute force) | `tests/range-target/toolProofs.test.ts` |

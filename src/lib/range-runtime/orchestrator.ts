@@ -21,7 +21,11 @@ export const DEFAULT_TIMEOUT_MS = 25 * 60 * 1000;
 const LOG_POLL_MS = 5000;
 const TARGET_DIR = path.join(process.cwd(), 'range-target');
 
-type Live = { timeout: NodeJS.Timeout; logTimer: NodeJS.Timeout; cursor: string; containerId: string; networkId: string; sessionId: string };
+// cursorSeen counts how many log lines already consumed carry the exact same timestamp as `cursor`: Podman's engine
+// (unlike Docker's) logs whole-second timestamps with no sub-second fraction, so several lines in the same second
+// are byte-identical and a plain `line > cursor` string compare would silently drop every one of them after the
+// first that matches the cursor.
+type Live = { timeout: NodeJS.Timeout; logTimer: NodeJS.Timeout; cursor: string; cursorSeen: number; containerId: string; networkId: string; sessionId: string };
 // Shared across route bundles (like the scorer state) so the reaper sees every live match.
 const lg = globalThis as unknown as { __rangeLive?: Map<string, Live> };
 const live: Map<string, Live> = (lg.__rangeLive ??= new Map());
@@ -78,9 +82,20 @@ async function pumpLogs(rangeId: string): Promise<void> {
   if (!l) return;
   try {
     const lines = await docker.getContainerLogs(l.containerId, Math.floor(Date.parse(l.cursor.split(' ')[0]) / 1000) || 0);
-    const fresh = lines.filter((line) => line.split(' ')[0] > l.cursor);
+    // Lines strictly newer than the cursor are fresh outright; lines at exactly the cursor's timestamp are fresh
+    // only past however many of that same timestamp were already consumed (cursorSeen), since several lines can
+    // share one whole-second timestamp.
+    let seenAtCursor = 0;
+    const fresh = lines.filter((line) => {
+      const ts = line.split(' ')[0];
+      if (ts > l.cursor) return true;
+      if (ts === l.cursor) { seenAtCursor += 1; return seenAtCursor > l.cursorSeen; }
+      return false;
+    });
     if (fresh.length === 0) return;
-    l.cursor = fresh[fresh.length - 1].split(' ')[0];
+    const lastTs = fresh[fresh.length - 1].split(' ')[0];
+    l.cursorSeen = lastTs === l.cursor ? l.cursorSeen + fresh.filter((x) => x.split(' ')[0] === lastTs).length : fresh.filter((x) => x.split(' ')[0] === lastTs).length;
+    l.cursor = lastTs;
     for (let i = 0; i < fresh.length; i += 20) {
       recordAuditLog({ action: 'RANGE_CONTAINER_LOG', details: `range match ${rangeId}\n${fresh.slice(i, i + 20).join('\n').slice(0, 3500)}` });
     }
@@ -183,7 +198,7 @@ export async function startMatch(matchId: string, opts: { userId?: string; timeo
   const logTimer = setInterval(() => void pumpLogs(row.id), LOG_POLL_MS);
   timeout.unref();
   logTimer.unref();
-  live.set(row.id, { timeout, logTimer, cursor: '', containerId, networkId, sessionId: matchId });
+  live.set(row.id, { timeout, logTimer, cursor: '', cursorSeen: 0, containerId, networkId, sessionId: matchId });
   startDetector(row.id, matchId);
   return { ...row, container_id: containerId, network_id: networkId, status: 'RUNNING' };
 }

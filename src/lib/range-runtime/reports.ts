@@ -51,20 +51,34 @@ export function buildReport(matchId: string): MatchReport | null {
     WHERE ms.id = ? AND ms.mode = 'RANGE'
   `).get(matchId) as { status: string; created_at: string; red_name: string | null; blue_name: string | null } | undefined;
   if (ms === undefined || ms.status === 'ACTIVE') return null;
+  // RANGE_ACCESS_LOG rows are Blue's raw-log display feed (up to 50/pump, orchestrator.ts:89) and can vastly
+  // outnumber every other event type in a busy match; excluded here so they cannot push RANGE_EXPLOIT_LANDED,
+  // RANGE_PATCH_APPLIED, RANGE_ALERT_ACKNOWLEDGED, RANGE_MATCH_ENDED, or shell-command rows out of the LIMIT below.
   const rows = db.prepare(`
     SELECT a.rowid AS id, a.action AS action, a.details AS details, a.created_at AS at, u.username AS user
     FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
-    WHERE instr(a.details, ?) = 1 AND a.action <> 'RANGE_CONTAINER_LOG'
+    WHERE instr(a.details, ?) = 1 AND a.action NOT IN ('RANGE_CONTAINER_LOG', 'RANGE_ACCESS_LOG')
     ORDER BY a.rowid ASC LIMIT 2000
   `).all(`[range:${matchId}:`) as Array<{ id: number; action: string; details: string; at: string; user: string | null }>;
   const timeline: TimelineEvent[] = rows.map((r) => {
     const m = /^\[range:[^:\]]+:(RED|BLUE|ALL)\]\s*/.exec(r.details);
     return { id: r.id, action: r.action, scope: m?.[1] ?? 'ALL', user: r.user, details: m ? r.details.slice(m[0].length) : r.details, at: r.at };
   });
-  const endRow = rows.filter((r) => r.action === 'RANGE_MATCH_ENDED').pop();
+  // Uncapped so a match with more than 2000 non-access-log rows still gets the right end row and counts.
+  const endRow = db.prepare(`
+    SELECT a.details AS details FROM audit_logs a
+    WHERE instr(a.details, ?) = 1 AND a.action = 'RANGE_MATCH_ENDED'
+    ORDER BY a.rowid DESC LIMIT 1
+  `).get(`[range:${matchId}:`) as { details: string } | undefined;
   const summary: Summary = endRow ? parseSummary(endRow.details) : { reason: 'unknown', winner: 'none', vaultCents: null, mvpRed: null, mvpBlue: null };
   const finalCents = summary.vaultCents ?? getRangeMatch(matchId)?.vault_balance_cents ?? null;
-  const count = (a: string) => rows.filter((r) => r.action === a).length;
+  const countRow = db.prepare(`
+    SELECT a.action AS action, COUNT(*) AS n FROM audit_logs a
+    WHERE instr(a.details, ?) = 1 AND a.action IN ('RANGE_EXPLOIT_LANDED', 'RANGE_EXPLOIT_BLOCKED', 'RANGE_PATCH_APPLIED', 'RANGE_ALERT_ACKNOWLEDGED')
+    GROUP BY a.action
+  `).all(`[range:${matchId}:`) as Array<{ action: string; n: number }>;
+  const counts = new Map(countRow.map((r) => [r.action, r.n]));
+  const count = (a: string) => counts.get(a) ?? 0;
   return {
     matchId,
     redTeam: ms.red_name,
