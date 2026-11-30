@@ -81,7 +81,7 @@ test('typed commands are bridged over a ticketed WebSocket and audited as RED RA
     for (let i = 0; i < 40 && !(seen.includes('marker-42') && /hacker/.test(seen.split('id -un').pop() ?? '')); i++) await new Promise((r) => setTimeout(r, 250));
     assert.match(seen, /marker-42/, 'real PTY output came back');
     ws.close();
-    const rows = dbm.getDb().prepare("SELECT user_id, details FROM audit_logs WHERE action = 'RANGE_SHELL_COMMAND' ORDER BY rowid").all() as Array<{ user_id: string; details: string }>;
+    const rows = dbm.openLocalDatabase().prepare("SELECT user_id, details FROM audit_logs WHERE action = 'RANGE_SHELL_COMMAND' ORDER BY rowid").all() as Array<{ user_id: string; details: string }>;
     assert.deepEqual(rows.map((r) => r.details), [`[range:${M}:RED] echo marker-$((20+22))`, `[range:${M}:RED] id -un`]);
     assert.ok(rows.every((r) => r.user_id === 'red_player_1'));
   } finally {

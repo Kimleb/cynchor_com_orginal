@@ -1,8 +1,9 @@
 // DB-level test: RANGE_ACCESS_LOG rows must not share buildReport's 2000-row cap with scoring/summary rows, since a
 // busy match's access-log feed (up to 50 rows per 5s pump, orchestrator.ts pumpLogs) can vastly outnumber them.
+import { RULES_VERSION } from '../src/lib/demo-team';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDb, createRangeMatch, updateRangeMatch, endRangeMatch, endMatch } from '../src/lib/db';
+import { openLocalDatabase as getDb, createRangeMatch, updateRangeMatch, endRangeMatch, endLocalMatch as endMatch } from '../src/lib/db';
 import { joinRangeQueue, recordRangeEvent } from '../src/lib/range-runtime/lobby';
 import { buildReport } from '../src/lib/range-runtime/reports';
 const tag = `rl${Date.now()}`;
@@ -13,11 +14,13 @@ function seedTeam(side: 'RED' | 'BLUE') {
   const now = new Date().toISOString();
   db.prepare("INSERT INTO teams (id, name, side, leader_id, is_complete, status, created_at) VALUES (?, ?, ?, 'x', 1, 'RECRUITING', ?)").run(id, id, side, now);
   const uid = `u_${id}`;
-  db.prepare("INSERT INTO users (id, email, password_hash, name, created_at) VALUES (?, ?, 'x', ?, ?)").run(uid, `${uid}@example.test`, 'P', now);
+  db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid, uid, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid}`, id, uid, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid}`, now, uid, RULES_VERSION);
   const uid2 = `${uid}b`;
-  db.prepare("INSERT INTO users (id, email, password_hash, name, created_at) VALUES (?, ?, 'x', ?, ?)").run(uid2, `${uid2}@example.test`, 'P2', now);
+  db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid2, uid2, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid2}`, id, uid2, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid2}`, now, uid2, RULES_VERSION);
   return { id, uid };
 }
 test('buildReport is not undercounted when RANGE_ACCESS_LOG floods past the 2000-row cap', () => {

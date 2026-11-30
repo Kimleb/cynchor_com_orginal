@@ -97,7 +97,7 @@ export function buildReport(matchId: string): MatchReport | null {
   const count = (a: string) => counts.get(a) ?? 0;
   // Per Red player: which pentest stages their logged shell commands reached. Own query so the timeline cap cannot hide commands.
   const cmdRows = db.prepare(`
-    SELECT COALESCE(u.name, 'unknown') AS name, a.details AS details
+    SELECT COALESCE(u.username, 'unknown') AS name, a.details AS details
     FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
     WHERE instr(a.details, ?) = 1 AND a.action = 'RANGE_SHELL_COMMAND' ORDER BY a.rowid ASC
   `).all(`[range:${matchId}:`) as Array<{ name: string; details: string }>;

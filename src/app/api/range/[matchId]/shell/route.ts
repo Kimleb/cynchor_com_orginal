@@ -7,13 +7,13 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Red players only: lazily starts the caller's own shell container and returns a single-use ticket for the WebSocket
 // bridge (SHELL_WS_PATH). Auth is identical to the proxy route; the WebSocket itself accepts nothing but these tickets.
-export async function POST(_req: NextRequest, { params }: { params: { matchId: string } }) {
+export async function POST(_req: NextRequest, { params }: { params: Promise<{ matchId: string }> }) {
   try {
     const user = await getCurrentUser();
     if (user === null) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
-    const access = getMatchAccess(user.id, params.matchId);
+    const access = getMatchAccess(user.id, (await params).matchId);
     if (access === null || access.side !== 'RED') {
       return NextResponse.json({ success: false, error: 'Forbidden: shells are for the Red team of this match.' }, { status: 403 });
     }

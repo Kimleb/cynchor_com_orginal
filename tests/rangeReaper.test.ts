@@ -1,4 +1,5 @@
 // DB-level reaper tests with stubbed Docker deps. The reaper ENDS stale matches, it never resumes them.
+import { RULES_VERSION } from '../src/lib/demo-team';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openLocalDatabase as getDb, createRangeMatch, updateRangeMatch, getRangeMatch, endRangeMatch } from '../src/lib/db';
@@ -16,9 +17,11 @@ function seedTeam(side: 'RED' | 'BLUE') {
   const uid = `u_${id}`;
   db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid, uid, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid}`, id, uid, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid}`, now, uid, RULES_VERSION);
   const uid2 = `${uid}b`;
   db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid2, uid2, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid2}`, id, uid2, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid2}`, now, uid2, RULES_VERSION);
   return { id, uid };
 }
 function running(opts: { ageMs: number; timeoutInMs: number }) {

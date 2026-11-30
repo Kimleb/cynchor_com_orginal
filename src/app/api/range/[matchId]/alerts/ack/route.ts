@@ -4,13 +4,13 @@ import { getMatchAccess, acknowledgeAlert } from '@/lib/range-runtime/lobby';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Blue members acknowledge a raised detector alert by its audit rowid. Each acknowledgement is logged to audit_logs.
-export async function POST(req: NextRequest, { params }: { params: { matchId: string } }) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ matchId: string }> }) {
   try {
     const user = await getCurrentUser();
     if (user === null) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
-    const access = getMatchAccess(user.id, params.matchId);
+    const access = getMatchAccess(user.id, (await params).matchId);
     if (access === null || access.side !== 'BLUE') {
       return NextResponse.json({ success: false, error: 'Forbidden: alerts are for the Blue team of this match.' }, { status: 403 });
     }

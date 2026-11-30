@@ -1,8 +1,9 @@
 // DB-level lockdown test with a stubbed transport (no containers): a target where every exploit check is blocked ends
 // the match as a Blue win once the blocked streak reaches LOCKDOWN_TICKS.
+import { RULES_VERSION } from '../src/lib/demo-team';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getDb, createRangeMatch, updateRangeMatch, getRangeMatch, endRangeMatch } from '../src/lib/db';
+import { openLocalDatabase as getDb, createRangeMatch, updateRangeMatch, getRangeMatch, endRangeMatch } from '../src/lib/db';
 import { joinRangeQueue, getRangeEvents, type StopFn } from '../src/lib/range-runtime/lobby';
 import { scoreTick, LOCKDOWN_TICKS } from '../src/lib/range-runtime/scorer';
 import { buildReport } from '../src/lib/range-runtime/reports';
@@ -15,11 +16,13 @@ function seedTeam(side: 'RED' | 'BLUE') {
   const now = new Date().toISOString();
   db.prepare("INSERT INTO teams (id, name, side, leader_id, is_complete, status, created_at) VALUES (?, ?, ?, 'x', 1, 'RECRUITING', ?)").run(id, id, side, now);
   const uid = `u_${id}`;
-  db.prepare("INSERT INTO users (id, email, password_hash, name, created_at) VALUES (?, ?, 'x', ?, ?)").run(uid, `${uid}@example.test`, 'P', now);
+  db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid, uid, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid}`, id, uid, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid}`, now, uid, RULES_VERSION);
   const uid2 = `${uid}b`;
-  db.prepare("INSERT INTO users (id, email, password_hash, name, created_at) VALUES (?, ?, 'x', ?, ?)").run(uid2, `${uid2}@example.test`, 'P2', now);
+  db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', ?)").run(uid2, uid2, now);
   db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${uid2}`, id, uid2, now);
+  db.prepare('INSERT INTO disclaimers (id, accepted_at, user_identifier, version) VALUES (?, ?, ?, ?)').run(RULES_VERSION + `tm_${uid2}`, now, uid2, RULES_VERSION);
   return { id, uid };
 }
 function runningMatch() {
