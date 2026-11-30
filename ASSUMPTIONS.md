@@ -169,3 +169,23 @@ Append assumptions made during the red-blue-range work below.
 22. **Command audit is line-based**: input is buffered per session (backspace/escape sequences handled), each
     completed line is recorded as `RANGE_SHELL_COMMAND` (RED scope, max 500 chars). Interactive full-screen programs
     (nano) produce no command lines beyond the one that launched them.
+23. **FEAT-003 detector input is option (a): one long-lived Python process per match.** `src/lib/range-runtime/detectors.ts`
+    spawns `python3 range-runtime/detectors/log_detectors.py` (stdlib only) in `startMatch`, `pumpLogs()` pipes each
+    fresh container log line to its stdin, and each stdout JSON line (`{"pattern","detail"}`) becomes a BLUE-scope
+    `RANGE_ALERT_RAISED` audit row. `destroy()` closes stdin (drain) and kills it after 1.5 s. The script path is resolved
+    from `process.cwd()` (dev/start run from the repo root); `RANGE_DETECTOR_PYTHON` overrides the interpreter.
+24. **Access log line was extended** (range-target/server.js): `ACCESS <m> <path> <status> src=.. [q=<query>] [u=<login username>] [probe=1]`,
+    values percent-encoded. `src` is X-Forwarded-For or the socket address (all Red traffic arrives from 127.0.0.1 via exec, so
+    brute force is keyed per `src` value, and a Red player can vary X-Forwarded-For to dodge it; documented limitation, same
+    spoofable key as VULNERABILITY 6). Request bodies are never logged except the login *username*, so SQLi in the password
+    field is not seen by the detector. Passwords are never logged.
+25. **Scorer probes are excluded from alerts** with a per-match secret: `RANGE_PROBE_TOKEN` env on the target container,
+    sent as `x-range-probe` only by `containerTransport` (platform side). Red's proxy and shells never have it, so Red cannot
+    mark its traffic as a probe. Blue-visible `RANGE_ACCESS_LOG` rows (one per real ACCESS line, max 50 per 5 s pump) are new
+    because `RANGE_CONTAINER_LOG` rows carry no scope tag and were invisible to the Blue feed.
+26. **Detector thresholds**: brute_force = 5 failed POST /login (400/401/429) per src in 60 s; idor_probe = 3 consecutive
+    ascending or descending ids on GET /account/<id> within 30 s; hidden_admin_access = any path under /internal/ or /admin;
+    sql_injection = quote, `--`, `/*`, UNION..SELECT, `OR x=y`, stacked statements, sleep/benchmark in path, query or login username.
+    One alert per (pattern, src) per 10 s. Detection is deliberately simple signature matching; it is not a WAF.
+27. **Ack logic lives in `lobby.ts` `acknowledgeAlert()`** (route stays thin, testable without cookies). Alert ids are audit rowids;
+    ack is idempotent-refusing (409) and cross-match ids are 404. `detectors.test.ts` is in `tests/` (fast suite, no Docker).

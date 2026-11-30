@@ -90,6 +90,18 @@ export function getMatchAccess(userId: string, sessionId: string): MatchAccess |
   if (row === undefined) return null;
   return { sessionId: row.id, side: row.side, matchActive: row.status === 'ACTIVE', range: getRangeMatch(row.id) };
 }
+export type AckResult = { kind: 'ok'; alertId: number } | { kind: 'not_found' } | { kind: 'already' };
+// Records RANGE_ALERT_ACKNOWLEDGED for a RANGE_ALERT_RAISED row of this match. An alert of another match counts as not found.
+export function acknowledgeAlert(sessionId: string, userId: string, alertId: number): AckResult {
+  const db = getDb();
+  const tag = rangeTag(sessionId, 'BLUE');
+  const alert = db.prepare("SELECT details FROM audit_logs WHERE rowid = ? AND action = 'RANGE_ALERT_RAISED'").get(alertId) as { details: string } | undefined;
+  if (alert === undefined || !alert.details.startsWith(tag)) return { kind: 'not_found' };
+  const marker = `alert #${alertId}:`;
+  if (db.prepare("SELECT 1 AS ok FROM audit_logs WHERE action = 'RANGE_ALERT_ACKNOWLEDGED' AND instr(details, ?) = 1").get(`${tag} ${marker}`) !== undefined) return { kind: 'already' };
+  recordRangeEvent({ matchId: sessionId, scope: 'BLUE', action: 'RANGE_ALERT_ACKNOWLEDGED', userId, details: `${marker} ${alert.details.slice(tag.length + 1, 200)}` });
+  return { kind: 'ok', alertId };
+}
 export function rangeMatchExists(sessionId: string): boolean {
   return getDb().prepare("SELECT 1 AS ok FROM match_sessions WHERE id = ? AND mode = 'RANGE'").get(sessionId) !== undefined;
 }

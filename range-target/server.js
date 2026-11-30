@@ -40,9 +40,22 @@ function verifyJwtWeak(token) {
 function createApp(db) {
   const app = express();
   app.disable('x-powered-by');
-  // Access log to stdout (method, path, status only; no cookies or bodies). The orchestrator captures container stdout into audit_logs.
+  // Access log to stdout. The orchestrator captures container stdout into audit_logs and the Blue detectors
+  // (range-runtime/detectors/log_detectors.py) read it. Fields after the status are key=value, values percent-encoded:
+  // src (X-Forwarded-For or socket address), q (raw query string), u (login username only: never passwords, cookies or
+  // other bodies), probe=1 (platform scorer probe, proven by the per-match RANGE_PROBE_TOKEN env secret).
+  const enc = (v, n) => encodeURIComponent(String(v).slice(0, n));
   app.use((req, res, next) => {
-    res.on('finish', () => console.log(`ACCESS ${req.method} ${req.path.slice(0, 200)} ${res.statusCode}`));
+    res.on('finish', () => {
+      const qi = req.originalUrl.indexOf('?');
+      const src = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+      let extra = ` src=${enc(src, 64)}`;
+      if (qi >= 0) extra += ` q=${enc(req.originalUrl.slice(qi + 1), 200)}`;
+      if (req.method === 'POST' && req.path === '/login' && req.body && req.body.username !== undefined) extra += ` u=${enc(req.body.username, 100)}`;
+      const token = process.env.RANGE_PROBE_TOKEN;
+      if (token && req.headers['x-range-probe'] === token) extra += ' probe=1';
+      console.log(`ACCESS ${req.method} ${req.path.slice(0, 200)} ${res.statusCode}${extra}`);
+    });
     next();
   });
   app.use(express.json());

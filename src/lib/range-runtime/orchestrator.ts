@@ -1,6 +1,9 @@
 // Match orchestrator: one hardened, ephemeral target container per match on its own internal network.
 // Only this module (via dockerClient) talks to Docker.
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { startDetector, feedDetector, stopDetector } from './detectors';
+import { recordRangeEvent } from './lobby';
 import * as docker from './dockerClient';
 import {
   createRangeMatch,
@@ -18,7 +21,7 @@ export const DEFAULT_TIMEOUT_MS = 25 * 60 * 1000;
 const LOG_POLL_MS = 5000;
 const TARGET_DIR = path.join(process.cwd(), 'range-target');
 
-type Live = { timeout: NodeJS.Timeout; logTimer: NodeJS.Timeout; cursor: string; containerId: string; networkId: string };
+type Live = { timeout: NodeJS.Timeout; logTimer: NodeJS.Timeout; cursor: string; containerId: string; networkId: string; sessionId: string };
 // Shared across route bundles (like the scorer state) so the reaper sees every live match.
 const lg = globalThis as unknown as { __rangeLive?: Map<string, Live> };
 const live: Map<string, Live> = (lg.__rangeLive ??= new Map());
@@ -81,6 +84,10 @@ async function pumpLogs(rangeId: string): Promise<void> {
     for (let i = 0; i < fresh.length; i += 20) {
       recordAuditLog({ action: 'RANGE_CONTAINER_LOG', details: `range match ${rangeId}\n${fresh.slice(i, i + 20).join('\n').slice(0, 3500)}` });
     }
+    // Blue's raw access-log view: one BLUE-scope row per real (non-probe) ACCESS line, capped per pump. Then the detector.
+    const access = fresh.filter((x) => / ACCESS [A-Z]+ \S+ \d{3}/.test(x) && !/ probe=1\b/.test(x));
+    for (const x of access.slice(0, 50)) recordRangeEvent({ matchId: l.sessionId, scope: 'BLUE', action: 'RANGE_ACCESS_LOG', details: x.slice(x.indexOf('ACCESS ')).slice(0, 500) });
+    feedDetector(rangeId, fresh);
   } catch {
     // container may be gone; teardown handles it
   }
@@ -110,6 +117,7 @@ async function destroy(row: RangeMatchRow, finalStatus: 'ENDED' | 'TIMEOUT' | 'K
     await pumpLogs(row.id); // final flush before the container disappears
     live.delete(row.id);
   }
+  await stopDetector(row.id); // drains the last lines, then ends the Python detector (also for reaped rows we no longer drive)
   // Claim the transition first so only one caller (stop, kill, timeout) records it.
   const claimed = endRangeMatch(row.id, finalStatus, userId, details);
   await teardown(row.container_id ?? l?.containerId ?? null, row.network_id ?? l?.networkId ?? null, row.id);
@@ -134,7 +142,7 @@ export async function startMatch(matchId: string, opts: { userId?: string; timeo
     containerId = await docker.createContainer(`range-target-${short}`, {
       Image: IMAGE_TAG,
       User: 'node',
-      Env: ['RANGE_DB_PATH=/data/range.sqlite'],
+      Env: ['RANGE_DB_PATH=/data/range.sqlite', `RANGE_PROBE_TOKEN=${crypto.randomBytes(16).toString('hex')}`],
       Labels: labels,
       ExposedPorts: {},
       HostConfig: {
@@ -175,7 +183,8 @@ export async function startMatch(matchId: string, opts: { userId?: string; timeo
   const logTimer = setInterval(() => void pumpLogs(row.id), LOG_POLL_MS);
   timeout.unref();
   logTimer.unref();
-  live.set(row.id, { timeout, logTimer, cursor: '', containerId, networkId });
+  live.set(row.id, { timeout, logTimer, cursor: '', containerId, networkId, sessionId: matchId });
+  startDetector(row.id, matchId);
   return { ...row, container_id: containerId, network_id: networkId, status: 'RUNNING' };
 }
 
