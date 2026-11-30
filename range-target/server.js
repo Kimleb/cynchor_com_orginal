@@ -29,7 +29,7 @@ function verifyJwtWeak(token) {
   try { header = JSON.parse(b64urlDecode(h).toString('utf8')); } catch { return null; }
   if (String(header.alg).toLowerCase() === 'none') {
     // alg:none bypass: no signature check whatsoever.
-    try { return JSON.parse(b64urlDecode(p).toString('utf8')); } catch { return null; }
+    try { return Object.assign(JSON.parse(b64urlDecode(p).toString('utf8')), { __unsigned: true }); } catch { return null; }
   }
   if (header.alg !== 'HS256') return null;
   const expected = b64url(crypto.createHmac('sha256', JWT_WEAK_SECRET).update(`${h}.${p}`).digest());
@@ -42,7 +42,7 @@ function createApp(db) {
   app.disable('x-powered-by');
   // Access log to stdout. The orchestrator captures container stdout into audit_logs and the Blue detectors
   // (range-runtime/detectors/log_detectors.py) read it. Fields after the status are key=value, values percent-encoded:
-  // src (socket address), auth=bearer (a Bearer token was presented; the token itself is never logged), q (raw query string), u (login username only: never passwords, cookies or
+  // src (socket address), auth=bearer|forged (a Bearer token was presented, forged = unsigned alg:none; the token itself is never logged), q (raw query string), u (login username only: never passwords, cookies or
   // other bodies), probe=1 (platform scorer probe, proven by the per-match RANGE_PROBE_TOKEN env secret),
   // me (requester's own accountId, from their session/JWT: lets the scorer tell a self-read from an IDOR),
   // fr/am (transfer fromId/amountCents: lets the scorer tell a normal transfer from the negative-amount flaw).
@@ -55,8 +55,10 @@ function createApp(db) {
       let extra = ` src=${enc(src, 64)}`;
       if (qi >= 0) extra += ` q=${enc(req.originalUrl.slice(qi + 1), 200)}`;
       if (req.method === 'POST' && req.path === '/login' && req.body && req.body.username !== undefined) extra += ` u=${enc(req.body.username, 100)}`;
-      if (/^Bearer\s+\S/i.test(req.headers.authorization || '')) extra += ' auth=bearer';
-      if (req.user && Number.isInteger(req.user.accountId)) extra += ` me=${enc(req.user.accountId, 20)}`;
+      // auth=forged: the Bearer token was accepted with alg:none (no signature); auth=bearer: any other Bearer token, including the signed one /login issues.
+      if (/^Bearer\s+\S/i.test(req.headers.authorization || '')) extra += req.unsignedToken ? ' auth=forged' : ' auth=bearer';
+      // me only from a server-side cookie session: a forged token can claim any accountId, so it is not evidence of identity.
+      if (req.userFromCookie && req.user && Number.isInteger(req.user.accountId)) extra += ` me=${enc(req.user.accountId, 20)}`;
       if (/^\/account\/\d+$/.test(req.path)) extra += ` acct=${enc(req.path.split('/')[2], 20)}`;
       if (req.method === 'POST' && req.path === '/transfer' && req.body) {
         if (req.body.fromId !== undefined) extra += ` fr=${enc(req.body.fromId, 20)}`;
@@ -83,10 +85,10 @@ function createApp(db) {
   const bearerToken = (req) => /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
   const needLogin = (req, res, next) => {
     const s = sessionOf(req);
-    if (s) { req.user = s; return next(); }
+    if (s) { req.user = s; req.userFromCookie = true; return next(); }
     const tok = bearerToken(req);
     const claims = tok ? verifyJwtWeak(tok) : null;
-    if (claims && claims.username) { req.user = claims; return next(); }
+    if (claims && claims.username) { req.user = claims; req.unsignedToken = claims.__unsigned === true; return next(); }
     return res.status(401).json({ error: 'login required' });
   };
   const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>

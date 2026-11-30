@@ -176,11 +176,12 @@ test('scorer credits exploits run from a Red shell by shell IP, and only with re
   access('ACCESS POST /login 200 src=10.7.7.8 u=alex%27%20--'); // not a Red shell: ignored
   access('ACCESS POST /login 200 src=10.7.7.7 u=guest'); // plain login: no evidence of sqli or brute force
   access('ACCESS GET /account/3 200 src=10.7.7.7'); // plain read: no bearer token, so no jwt credit
+  access('ACCESS GET /account/3 200 src=10.7.7.7 auth=bearer'); // validly signed token from /login: no jwt credit
   await scoreTick(sessionId, deps);
   const credited = () => getRangeEvents(sessionId, 'SPECTATOR', 0).filter((e) => e.action === 'RANGE_EXPLOIT_LANDED');
   assert.equal(credited().some((e) => /exploit=(sqli-login|login-bruteforce|jwt-alg-none) /.test(e.details)), false);
   access('ACCESS POST /login 200 src=10.7.7.7 u=alex%27%20--');
-  access('ACCESS GET /account/3 200 src=10.7.7.7 auth=bearer');
+  access('ACCESS GET /account/3 200 src=10.7.7.7 auth=forged');
   await scoreTick(sessionId, deps);
   const ids = credited().map((e) => /exploit=(\S+)/.exec(e.details)?.[1]);
   assert.ok(ids.includes('sqli-login') && ids.includes('jwt-alg-none'), ids.join());

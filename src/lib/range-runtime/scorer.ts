@@ -45,7 +45,7 @@ function newRows(sessionId: string, after: number): AuditRow[] {
 const decode = (v: string | undefined) => { try { return decodeURIComponent(v ?? ''); } catch { return v ?? ''; } };
 const toInt = (v: string | undefined) => { const n = Number(v); return Number.isInteger(n) ? n : undefined; };
 // Proxy rows are "[tag] METHOD /path -> status [u=..] [acct=..] [fr=..] [am=..] [me=..]"; access rows are
-// "[tag] ACCESS METHOD /path status src=<ip> ... [u=..] [auth=bearer] [me=..] [acct=..] [fr=..] [am=..]".
+// "[tag] ACCESS METHOD /path status src=<ip> ... [u=..] [auth=bearer|forged] [me=..] [acct=..] [fr=..] [am=..]".
 function parseRow(r: AuditRow, owners: Map<string, string>): { userId: string; req: string; ev: RequestEvidence } | null {
   if (r.action === 'RANGE_PROXY_REQUEST') {
     const m = /\] (GET|POST) (\S+) -> (\d{3})(.*)$/.exec(r.details);
@@ -58,7 +58,7 @@ function parseRow(r: AuditRow, owners: Map<string, string>): { userId: string; r
   const kv = new Map(Array.from(m[4].matchAll(/(\w+)=(\S*)/g), (x) => [x[1], x[2]] as [string, string]));
   const userId = owners.get(decode(kv.get('src')));
   if (userId === undefined) return null; // not from a Red shell (platform proxy traffic is counted from its own rows)
-  return { userId, req: `${m[1]} ${m[2]}`, ev: { method: m[1], path: m[2], status: Number(m[3]), username: decode(kv.get('u')), bearer: kv.get('auth') === 'bearer', accountRequested: toInt(kv.get('acct')), fromId: toInt(kv.get('fr')), amountCents: toInt(kv.get('am')), ownAccountId: toInt(kv.get('me')) } };
+  return { userId, req: `${m[1]} ${m[2]}`, ev: { method: m[1], path: m[2], status: Number(m[3]), username: decode(kv.get('u')), bearer: kv.get('auth') === 'forged', accountRequested: toInt(kv.get('acct')), fromId: toInt(kv.get('fr')), amountCents: toInt(kv.get('am')), ownAccountId: toInt(kv.get('me')) } };
 }
 function latestPatcher(sessionId: string): string | undefined {
   const r = getDb().prepare("SELECT user_id FROM audit_logs WHERE action = 'RANGE_PATCH_APPLIED' AND instr(details, ?) = 1 ORDER BY rowid DESC LIMIT 1")

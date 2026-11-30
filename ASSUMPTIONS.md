@@ -240,3 +240,5 @@ Append assumptions made during the red-blue-range work below.
 Ran: `rm -rf .next`; `npm test` -> 75/75; `npm run test:range-target` -> 34/34; `npm run build` -> succeeded;
 `git diff --stat 3a00cf2b..HEAD` shows no `src/lib/session.ts`, `src/middleware.ts`, login/demo-login pages, or
 marketing-page changes.
+
+- Gate fix: target logs `auth=forged` only for unsigned alg:none tokens (signed /login tokens log `auth=bearer`) and logs `me=` only for cookie sessions; scorer credits jwt-alg-none only on `auth=forged`. S2 (shell audit is player-bypassable) stays documented, not changed.

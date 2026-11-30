@@ -56,3 +56,29 @@ test('buildReport is not undercounted when RANGE_ACCESS_LOG floods past the 2000
   assert.equal(report?.score.alertsAcknowledged, 1);
   assert.ok(report!.timeline.every((e) => e.action !== 'RANGE_ACCESS_LOG'));
 });
+
+test('buildReport timeline keeps late rows when repeat RANGE_EXPLOIT_BLOCKED rows exceed the 2000-row cap', () => {
+  const db = getDb();
+  db.prepare("DELETE FROM matchmaking_queue WHERE status = 'WAITING'").run();
+  const red = seedTeam('RED');
+  const blue = seedTeam('BLUE');
+  joinRangeQueue(red.uid, red.id, 2);
+  const r = joinRangeQueue(blue.uid, blue.id, 2);
+  if (r.kind !== 'matched') throw new Error('pairing failed');
+  const rtm = createRangeMatch(r.sessionId, new Date(Date.now() + 600_000).toISOString());
+  updateRangeMatch(rtm.id, { container_id: `c_${rtm.id}`, network_id: `n_${rtm.id}`, status: 'RUNNING', vault_balance_cents: 50_000_000 });
+  for (let i = 0; i < 2500; i++) {
+    recordRangeEvent({ matchId: r.sessionId, scope: 'ALL', action: 'RANGE_EXPLOIT_BLOCKED', details: `exploit=sqli-login blocked ${i}` });
+  }
+  recordRangeEvent({ matchId: r.sessionId, scope: 'BLUE', userId: blue.uid, action: 'RANGE_PATCH_APPLIED', details: 'patch=late-patch' });
+  recordRangeEvent({ matchId: r.sessionId, scope: 'BLUE', userId: blue.uid, action: 'RANGE_ALERT_ACKNOWLEDGED', details: 'alert=late-ack' });
+  endRangeMatch(rtm.id, 'ENDED');
+  endMatch(r.sessionId);
+  recordRangeEvent({ matchId: r.sessionId, scope: 'ALL', action: 'RANGE_MATCH_ENDED', details: 'reason=timeout winner=BLUE vault_cents=50000000 mvp_red=none mvp_blue=none' });
+  const report = buildReport(r.sessionId);
+  assert.ok(report);
+  assert.equal(report?.score.exploitsBlocked, 2500);
+  assert.ok(report!.timeline.some((e) => e.action === 'RANGE_PATCH_APPLIED'));
+  assert.ok(report!.timeline.some((e) => e.action === 'RANGE_ALERT_ACKNOWLEDGED'));
+  assert.ok(report!.timeline.some((e) => e.action === 'RANGE_MATCH_ENDED'));
+});

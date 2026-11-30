@@ -73,7 +73,7 @@ export function buildReport(matchId: string): MatchReport | null {
   const rows = db.prepare(`
     SELECT a.rowid AS id, a.action AS action, a.details AS details, a.created_at AS at, u.username AS user
     FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
-    WHERE instr(a.details, ?) = 1 AND a.action NOT IN ('RANGE_CONTAINER_LOG', 'RANGE_ACCESS_LOG')
+    WHERE instr(a.details, ?) = 1 AND a.action NOT IN ('RANGE_CONTAINER_LOG', 'RANGE_ACCESS_LOG', 'RANGE_EXPLOIT_BLOCKED')
     ORDER BY a.rowid ASC LIMIT 2000
   `).all(`[range:${matchId}:`) as Array<{ id: number; action: string; details: string; at: string; user: string | null }>;
   const timeline: TimelineEvent[] = rows.map((r) => {
