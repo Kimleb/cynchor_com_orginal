@@ -1,13 +1,29 @@
 import { redirect } from 'next/navigation';
 import { requireUser } from '@/lib/guards';
 import { membership } from '@/lib/team-rules';
+import { getShellProps } from '@/lib/dashboard-shell-props';
+import { DashboardShell } from '@/components/dashboard/DashboardShell';
 import SquadChat from '../team/SquadChat';
 import TeamRoster from '../team/TeamRoster';
+
+export const dynamic = 'force-dynamic';
 
 export default async function FintechPage() {
   const user = await requireUser({ profile: true });
   const member = await membership(user.id);
-  if (!member) redirect('/demo/dashboard');
-  const lobby = process.env.VERCEL !== '1' && process.env.CYNCHOR_DATABASE !== 'postgres' ? '/range/lobby' : '/demo/incident';
-  return <><TeamRoster memberId={member.id} lobby={lobby} /><div className="mx-auto max-w-4xl px-5 pb-12"><SquadChat /></div></>;
+  if (!member) redirect('/demo/team');
+  const { shellProps } = getShellProps(user);
+  const lobby =
+    process.env.VERCEL !== '1' && process.env.CYNCHOR_DATABASE !== 'postgres'
+      ? '/range/lobby'
+      : '/demo/incident';
+
+  return (
+    <DashboardShell {...shellProps}>
+      <div className="space-y-6">
+        <TeamRoster memberId={member.id} lobby={lobby} />
+        <SquadChat />
+      </div>
+    </DashboardShell>
+  );
 }
