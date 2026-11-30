@@ -1,10 +1,27 @@
+'use client';
+
 import React from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { Logo } from '../brand/Logo';
 import { Badge } from './Badge';
 import { Lock, Linkedin } from 'lucide-react';
 
+const DASHBOARD_PREFIXES = [
+  '/demo/dashboard',
+  '/demo/ranges',
+  '/demo/team',
+  '/demo/fintech',
+  '/demo/match-history',
+  '/demo/leaderboard',
+  '/demo/settings',
+];
+
 export function Footer() {
+  const pathname = usePathname();
+  if (DASHBOARD_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return null;
+  }
   return (
     <footer className="bg-surface border-t border-border mt-auto">
       <div className="container mx-auto px-4 sm:px-6 py-12">
