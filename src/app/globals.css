@@ -1,20 +1,8 @@
+@import "../styles/tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-:root {
-  --bg: #09090B;
-  --surface: #111114;
-  --surface-2: #17171B;
-  --border: #26262C;
-  --text: #E5E6E6;
-  --muted: #A1A1AA;
-  --teal: #17ABA9;
-  --coral: #EA694B;
-  --brand-gradient: linear-gradient(180deg, #17ABA9 0%, #EA694B 100%);
-  --glow-teal: 0 0 40px rgba(23,171,169,0.18);
-  --glow-coral: 0 0 40px rgba(234,105,75,0.18);
-}
 
 html {
   background-color: #09090B;

@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import { DESIGN_TOKENS } from "./src/lib/design-tokens";
 
 const config: Config = {
   content: [
@@ -9,36 +10,37 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        bg: "#09090B",
+        bg: DESIGN_TOKENS.colors.bg,
         surface: {
-          DEFAULT: "#111114",
-          2: "#17171B",
+          DEFAULT: DESIGN_TOKENS.colors.surface,
+          2: DESIGN_TOKENS.colors.surface2,
         },
-        border: "#26262C",
+        border: DESIGN_TOKENS.colors.border,
         text: {
-          DEFAULT: "#E5E6E6",
+          DEFAULT: DESIGN_TOKENS.colors.text,
         },
-        muted: "#A1A1AA",
+        muted: DESIGN_TOKENS.colors.muted,
         teal: {
-          DEFAULT: "#17ABA9",
-          400: "#22d3ee",
-          500: "#17ABA9",
-          600: "#0E8583",
+          DEFAULT: DESIGN_TOKENS.colors.teal,
+          400: DESIGN_TOKENS.colors.teal400,
+          500: DESIGN_TOKENS.colors.teal,
+          600: DESIGN_TOKENS.colors.teal600,
         },
         coral: {
-          DEFAULT: "#EA694B",
-          500: "#EA694B",
-          600: "#C94B2C",
+          DEFAULT: DESIGN_TOKENS.colors.coral,
+          500: DESIGN_TOKENS.colors.coral,
+          600: DESIGN_TOKENS.colors.coral600,
         },
+        danger: DESIGN_TOKENS.colors.red,
       },
       backgroundImage: {
-        "brand-gradient": "linear-gradient(180deg, #17ABA9 0%, #EA694B 100%)",
-        "brand-gradient-h": "linear-gradient(90deg, #17ABA9 0%, #EA694B 100%)",
+        "brand-gradient": DESIGN_TOKENS.gradients.brand,
+        "brand-gradient-h": DESIGN_TOKENS.gradients.brandH,
       },
       boxShadow: {
-        "glow-teal": "0 0 40px rgba(23,171,169,0.18)",
-        "glow-coral": "0 0 40px rgba(234,105,75,0.18)",
-        "glow-combo": "0 0 50px rgba(23,171,169,0.12), 0 0 50px rgba(234,105,75,0.12)",
+        "glow-teal": DESIGN_TOKENS.shadows.glowTeal,
+        "glow-coral": DESIGN_TOKENS.shadows.glowCoral,
+        "glow-combo": DESIGN_TOKENS.shadows.glowCombo,
       },
       fontFamily: {
         heading: ["var(--font-lexend)", "Outfit", "system-ui", "-apple-system", "sans-serif"],

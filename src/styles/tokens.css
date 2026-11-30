@@ -1,0 +1,30 @@
+:root {
+  /* Core Surfaces & Canvas */
+  --bg: #09090B;
+  --surface: #111114;
+  --surface-2: #17171B;
+  --border: #26262C;
+
+  /* Typography */
+  --text: #E5E6E6;
+  --muted: #A1A1AA;
+
+  /* Brand & Semantic Accents */
+  --teal: #17ABA9;
+  --teal-400: #22d3ee;
+  --teal-600: #0E8583;
+  --coral: #EA694B;
+  --coral-600: #C94B2C;
+  --red: #EF4444;
+
+  /* Gradients & Glows */
+  --brand-gradient: linear-gradient(180deg, #17ABA9 0%, #EA694B 100%);
+  --brand-gradient-h: linear-gradient(90deg, #17ABA9 0%, #EA694B 100%);
+  --glow-teal: 0 0 40px rgba(23, 171, 169, 0.18);
+  --glow-coral: 0 0 40px rgba(234, 105, 75, 0.18);
+  --glow-combo: 0 0 50px rgba(23, 171, 169, 0.12), 0 0 50px rgba(234, 105, 75, 0.12);
+
+  /* Radii & Spacing Rhythm */
+  --radius-card: 1rem;
+  --radius-control: 0.75rem;
+}
