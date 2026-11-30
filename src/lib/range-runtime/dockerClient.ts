@@ -120,6 +120,12 @@ export async function connectNetwork(network: string, container: string): Promis
   const r = await request('POST', `/networks/${encodeURIComponent(network)}/connect`, { Container: container });
   if (![200, 204].includes(r.status)) throw new DockerError(r.status, `connect network -> ${r.status}: ${r.body.toString().slice(0, 200)}`);
 }
+// Detaches a container from a network. Already detached or missing counts as done.
+export async function disconnectNetwork(network: string, container: string): Promise<void> {
+  const r = await request('POST', `/networks/${encodeURIComponent(network)}/disconnect`, { Container: container, Force: true });
+  const body = r.body.toString();
+  if (![200, 204, 404].includes(r.status) && !/not connected|no such/i.test(body)) throw new DockerError(r.status, `disconnect network -> ${r.status}: ${body.slice(0, 200)}`);
+}
 export async function removeNetwork(id: string): Promise<void> {
   const r = await request('DELETE', `/networks/${encodeURIComponent(id)}`);
   if (![200, 204, 404].includes(r.status)) throw new DockerError(r.status, `remove network -> ${r.status}: ${r.body.toString().slice(0, 200)}`);

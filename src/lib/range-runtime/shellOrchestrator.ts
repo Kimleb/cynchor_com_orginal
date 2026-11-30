@@ -22,6 +22,8 @@ export function ensureShellImage(): Promise<void> {
   });
   return lg.__rangeShellImage;
 }
+// Test seam: runs right after the target joined the player's network, so a test can force the rollback path.
+export const shellHooks: { afterConnect?: () => void | Promise<void> } = {};
 const userKey = (userId: string) => crypto.createHash('sha256').update(userId).digest('hex').slice(0, 12);
 // Returns the id of the player's shell container for this match, creating it on first use. Concurrent callers share one start.
 export function startShell(matchId: string, userId: string): Promise<string> {
@@ -52,39 +54,51 @@ async function createShell(matchId: string, userId: string): Promise<string> {
     if (have === null) throw e;
     netId = have.Id;
   }
-  const dropNet = () => docker.removeNetwork(netId).catch(() => {});
+  // Rolling back a shell that never came up: the target must also leave this player's network, otherwise it keeps a
+  // dead NIC (and the network cannot be removed) until the whole match is torn down.
+  const dropNet = async () => {
+    await docker.disconnectNetwork(netId, row.container_id!).catch(() => {});
+    await docker.removeNetwork(netId).catch(() => {});
+  };
   try {
     if (!(await docker.inspectContainer(row.container_id!))?.NetworkSettings.Networks[net]) await docker.connectNetwork(netId, row.container_id!);
   } catch (e) {
     await dropNet();
     throw e;
   }
-  const id = await docker.createContainer(name, {
-    Image: SHELL_IMAGE_TAG,
-    User: SHELL_USER,
-    Labels: labels,
-    ExposedPorts: {},
-    HostConfig: {
-      NetworkMode: net,
-      PortBindings: {},
-      PublishAllPorts: false,
-      ReadonlyRootfs: true,
-      Tmpfs: {
-        '/home/hacker': 'rw,exec,nosuid,nodev,size=64m,mode=1777',
-        '/tmp': 'rw,exec,nosuid,nodev,size=64m,mode=1777',
+  let id: string;
+  try {
+    await shellHooks.afterConnect?.();
+    id = await docker.createContainer(name, {
+      Image: SHELL_IMAGE_TAG,
+      User: SHELL_USER,
+      Labels: labels,
+      ExposedPorts: {},
+      HostConfig: {
+        NetworkMode: net,
+        PortBindings: {},
+        PublishAllPorts: false,
+        ReadonlyRootfs: true,
+        Tmpfs: {
+          '/home/hacker': 'rw,exec,nosuid,nodev,size=64m,mode=1777',
+          '/tmp': 'rw,exec,nosuid,nodev,size=64m,mode=1777',
+        },
+        CapDrop: ['ALL'],
+        SecurityOpt: ['no-new-privileges'],
+        Privileged: false,
+        Dns: [],
+        Memory: SHELL_LIMITS.memoryBytes,
+        MemorySwap: SHELL_LIMITS.memoryBytes,
+        NanoCpus: SHELL_LIMITS.nanoCpus,
+        PidsLimit: SHELL_LIMITS.pids,
+        RestartPolicy: { Name: 'no' },
       },
-      CapDrop: ['ALL'],
-      SecurityOpt: ['no-new-privileges'],
-      Privileged: false,
-      Dns: [],
-      Memory: SHELL_LIMITS.memoryBytes,
-      MemorySwap: SHELL_LIMITS.memoryBytes,
-      NanoCpus: SHELL_LIMITS.nanoCpus,
-      PidsLimit: SHELL_LIMITS.pids,
-      RestartPolicy: { Name: 'no' },
-    },
-    NetworkingConfig: { EndpointsConfig: { [net]: {} } },
-  });
+      NetworkingConfig: { EndpointsConfig: { [net]: {} } },
+    });
+  } catch (e) {
+    await dropNet();
+    throw e;
+  }
   try {
     await docker.startContainer(id);
   } catch (e) {
