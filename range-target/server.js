@@ -43,7 +43,9 @@ function createApp(db) {
   // Access log to stdout. The orchestrator captures container stdout into audit_logs and the Blue detectors
   // (range-runtime/detectors/log_detectors.py) read it. Fields after the status are key=value, values percent-encoded:
   // src (socket address), auth=bearer (a Bearer token was presented; the token itself is never logged), q (raw query string), u (login username only: never passwords, cookies or
-  // other bodies), probe=1 (platform scorer probe, proven by the per-match RANGE_PROBE_TOKEN env secret).
+  // other bodies), probe=1 (platform scorer probe, proven by the per-match RANGE_PROBE_TOKEN env secret),
+  // me (requester's own accountId, from their session/JWT: lets the scorer tell a self-read from an IDOR),
+  // fr/am (transfer fromId/amountCents: lets the scorer tell a normal transfer from the negative-amount flaw).
   const enc = (v, n) => encodeURIComponent(String(v).slice(0, n));
   app.use((req, res, next) => {
     res.on('finish', () => {
@@ -54,6 +56,12 @@ function createApp(db) {
       if (qi >= 0) extra += ` q=${enc(req.originalUrl.slice(qi + 1), 200)}`;
       if (req.method === 'POST' && req.path === '/login' && req.body && req.body.username !== undefined) extra += ` u=${enc(req.body.username, 100)}`;
       if (/^Bearer\s+\S/i.test(req.headers.authorization || '')) extra += ' auth=bearer';
+      if (req.user && Number.isInteger(req.user.accountId)) extra += ` me=${enc(req.user.accountId, 20)}`;
+      if (/^\/account\/\d+$/.test(req.path)) extra += ` acct=${enc(req.path.split('/')[2], 20)}`;
+      if (req.method === 'POST' && req.path === '/transfer' && req.body) {
+        if (req.body.fromId !== undefined) extra += ` fr=${enc(req.body.fromId, 20)}`;
+        if (req.body.amountCents !== undefined) extra += ` am=${enc(req.body.amountCents, 20)}`;
+      }
       const token = process.env.RANGE_PROBE_TOKEN;
       if (token && req.headers['x-range-probe'] === token) extra += ' probe=1';
       console.log(`ACCESS ${req.method} ${req.path.slice(0, 200)} ${res.statusCode}${extra}`);

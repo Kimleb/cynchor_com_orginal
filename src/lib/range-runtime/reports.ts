@@ -195,7 +195,11 @@ export function buildLeaderboard(filter: LeaderboardFilter = {}): Leaderboard {
     else e.alerts += 1;
     tally.set(r.name, e);
   }
-  const players = Array.from(tally.values()).sort((a, b) => b.exploits + b.patches + b.alerts - (a.exploits + a.patches + a.alerts) || a.name.localeCompare(b.name)).slice(0, 50);
+  // Landing an exploit or shipping a patch is the real scoring event; acknowledging an alert is a lighter-weight
+  // action (it only confirms Blue noticed traffic a detector already flagged), so it is weighted below them here.
+  const ALERT_WEIGHT = 0.5;
+  const weighted = (p: { exploits: number; patches: number; alerts: number }) => p.exploits + p.patches + p.alerts * ALERT_WEIGHT;
+  const players = Array.from(tally.values()).sort((a, b) => weighted(b) - weighted(a) || a.name.localeCompare(b.name)).slice(0, 50);
   return {
     matchesPlayed: sessions.length,
     teams: Array.from(teams.values()).sort((a, b) => b.wins - a.wins || a.team.localeCompare(b.team)),

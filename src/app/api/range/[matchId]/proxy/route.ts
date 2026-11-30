@@ -45,16 +45,29 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ mat
     // Evidence for the scorer: only the login username is logged, never passwords or other body fields.
     const uTag = path.split('?')[0] === '/login' && payload !== null && typeof payload === 'object' && typeof (payload as { username?: unknown }).username === 'string'
       ? ` u=${encodeURIComponent((payload as { username: string }).username.slice(0, 100))}` : '';
+    // fr/am (transfer fromId/amountCents) let the scorer tell a normal transfer from the negative-amount flaw.
+    const transferBody = path.split('?')[0] === '/transfer' && payload !== null && typeof payload === 'object' ? payload as { fromId?: unknown; amountCents?: unknown } : null;
+    const frTag = transferBody !== null && transferBody.fromId !== undefined ? ` fr=${encodeURIComponent(String(transferBody.fromId))}` : '';
+    const amTag = transferBody !== null && transferBody.amountCents !== undefined ? ` am=${encodeURIComponent(String(transferBody.amountCents))}` : '';
+    // acct (the /account/:id being requested) lets the scorer tell a self-read from an IDOR once paired with `me` below.
+    const acctTag = /^\/account\/(\d+)/.exec(path.split('?')[0]) !== null ? ` acct=${encodeURIComponent(/^\/account\/(\d+)/.exec(path.split('?')[0])![1])}` : '';
     const cookie = typeof body.cookie === 'string' && /^fc_sid=[a-f0-9]{1,64}$/.test(body.cookie) ? body.cookie : undefined;
     ensureScorerRunning();
     let result;
     try {
       result = await requestTarget(range.container_id, { method, path, body: payload, cookie });
     } catch {
-      recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> 502${uTag}` });
+      recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> 502${uTag}${acctTag}${frTag}${amTag}` });
       return NextResponse.json({ success: false, error: 'The target did not answer (it may be restarting).' }, { status: 502 });
     }
-    recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> ${result.status}${uTag}` });
+    // me (the requester's own accountId): read off the target's JSON response body on a successful /login, so the
+    // scorer can later tell a self-read of /account/:id from an IDOR into someone else's account.
+    let loginAccountId: unknown;
+    if (path.split('?')[0] === '/login' && result.status === 200) {
+      try { loginAccountId = JSON.parse(result.body)?.accountId; } catch { /* not JSON */ }
+    }
+    const meTag = Number.isInteger(loginAccountId) ? ` me=${loginAccountId}` : '';
+    recordRangeEvent({ matchId: access.sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: user.id, details: `${method} ${path} -> ${result.status}${uTag}${acctTag}${frTag}${amTag}${meTag}` });
     const setCookie = result.setCookie[0]?.split(';')[0] ?? null;
     return NextResponse.json({ success: true, status: result.status, contentType: result.contentType, body: result.body, cookie: setCookie });
   } catch (err: unknown) {
