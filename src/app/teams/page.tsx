@@ -214,7 +214,7 @@ export default function TeamsPage() {
   };
 
   return (
-    <div className="relative bg-[#09090B] text-text min-h-screen py-10 sm:py-16 selection:bg-teal/30 selection:text-white overflow-hidden">
+    <div className="relative text-text min-h-screen py-10 sm:py-16 selection:bg-teal/30 selection:text-white overflow-hidden">
       <PageEffects />
       <div className="cy-grid-bg" aria-hidden="true" />
       {/* Background Arc Watermark */}

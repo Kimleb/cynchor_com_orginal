@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function AboutPage() {
   return (
-    <div className="bg-bg text-text py-12 sm:py-16 relative overflow-hidden">
+    <div className="text-text py-12 sm:py-16 relative overflow-hidden">
       <PageEffects />
       <div className="cy-grid-bg" aria-hidden="true" />
       <ConcentricWatermark className="top-12 -right-48" />
