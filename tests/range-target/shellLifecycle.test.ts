@@ -127,9 +127,17 @@ test('the bridge records the raw session server-side even when the player defeat
     for (const typed of ['unset PROMPT_COMMAND', 'stty -echo', 'echo hidden-$((6*7))', '\x1b[A\r', 'printf rm-everything']) assert.ok(inputs.includes(typed), `raw input contains ${JSON.stringify(typed)}`);
     assert.ok(outputs.includes('hidden-42'), 'raw output contains the result of the command run with echo off');
     assert.ok(outputs.includes('\x1b]7777;cynchor-cmd;'), 'raw output keeps the forged marker that the audit filter strips');
-    const rows = dbm.openLocalDatabase().prepare("SELECT details FROM audit_logs WHERE action IN ('RANGE_SHELL_SESSION_RECORDED','RANGE_SHELL_SESSION_CLOSED') ORDER BY rowid").all() as Array<{ details: string }>;
-    assert.ok(rows.some((r) => r.details.includes(`file=${files[0]}`) && r.details.includes('RED')), 'recording file named in the audit log');
-    assert.ok(rows.some((r) => /bytes_in=\d+ bytes_out=\d+ truncated=0/.test(r.details)));
+    const readRows = () => dbm.openLocalDatabase().prepare("SELECT details FROM audit_logs WHERE action IN ('RANGE_SHELL_SESSION_RECORDED','RANGE_SHELL_SESSION_CLOSED') ORDER BY rowid").all() as Array<{ details: string }>;
+    for (let i = 0; i < 40 && readRows().filter((r) => r.details.includes(`file=${files[0]} `)).length === 0; i++) await new Promise((r) => setTimeout(r, 250)); // the CLOSED row follows the socket close
+    const rows = readRows();
+    // audit_logs has no scope column: the scope is the `[range:<match>:<SCOPE>]` tag the row's details start with (lobby.rangeTag).
+    const scopeOf = (d: string) => { const m = /^\[range:([^:\]]+):(RED|BLUE|ALL)\] ([\s\S]*)$/.exec(d); return m === null ? null : { match: m[1], scope: m[2], rest: m[3] }; };
+    const parsed = rows.map((r) => scopeOf(r.details));
+    assert.ok(parsed.every((p) => p !== null), 'every shell session row carries a range scope tag');
+    const recorded = parsed.filter((p) => p!.rest.startsWith('file=') && p!.rest.split(' ')[0] === `file=${files[0]}`);
+    assert.ok(recorded.length >= 2, 'recording file named in both the RECORDED and CLOSED rows');
+    assert.ok(recorded.every((p) => p!.scope === 'RED' && p!.match === M), 'those rows are scoped RED and to this match, not just mentioning it');
+    assert.ok(rows.some((r) => r.details.includes(`file=${files[0]} `) && /bytes_in=\d+ bytes_out=\d+ truncated=0/.test(r.details)));
   } finally {
     delete process.env.RANGE_SESSION_LOG_DIR;
     await new Promise<void>((r) => server.close(() => r()));
@@ -164,6 +172,28 @@ test('ending the match destroys the shell with the target and network', { timeou
   assert.deepEqual(await dock.listByLabel(orch.RANGE_LABEL), { containers: [], networks: [] });
   await assert.rejects(shell.startShell(M, 'red_player_1'), /not running/);
   void rowId;
+});
+test('a shell that fails after the target joined its network leaves the target without its private NIC and removes the network', { timeout: 300_000 }, async () => {
+  const F = `${M}_f`;
+  const row = await orch.startMatch(F, { timeoutMs: 120_000 });
+  const nics = async () => Object.keys((await dock.inspectContainer(row.container_id!))!.NetworkSettings.Networks).sort();
+  const before = await nics();
+  // Fail after the target has joined the player's network: this is the rollback path.
+  shell.shellHooks.afterConnect = async () => {
+    assert.equal((await nics()).length, before.length + 1, 'target was attached to the private network before the failure');
+    throw new Error('injected failure after connect');
+  };
+  try {
+    await assert.rejects(shell.startShell(F, 'red_player_1'), /injected failure after connect/);
+  } finally {
+    shell.shellHooks.afterConnect = undefined;
+  }
+  assert.deepEqual(await nics(), before, 'target is back to its original interfaces');
+  assert.deepEqual((await dock.listByLabel(`cynchor.range.match=${row.id}`)).networks.filter((n) => n !== row.network_id), [], "the player's private network is removed");
+  // and a normal shell afterwards still works and adds exactly one NIC
+  await shell.startShell(F, 'red_player_1');
+  assert.equal((await nics()).length, before.length + 1);
+  assert.equal(await orch.stopMatch(F), true);
 });
 test('a match past its timeout takes its shells with it', { timeout: 300_000 }, async () => {
   const T = `${M}_t`;
