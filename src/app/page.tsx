@@ -31,7 +31,7 @@ import { StatRow } from '@/components/home/StatCountUp';
 export default function HomePage() {
 
   return (
-    <div className="bg-bg text-text relative overflow-hidden">
+    <div className="text-text relative overflow-hidden">
       <PageEffects />
 
       {/* SECTION 3.1: HERO WITH LAPTOP & GAMIFIED EVENT */}
