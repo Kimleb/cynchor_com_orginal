@@ -38,11 +38,12 @@ export async function reapOrphans(deps: ReaperDeps = {}): Promise<ReapResult> {
     if (r.container_id) owned.add(r.container_id);
     if (r.network_id) owned.add(r.network_id);
   }
-  // Shell containers carry the row id as a label; they belong to their active match like the target does.
+  // Shell containers and their per-player networks carry the row id as a label; they belong to their active match like the target does.
   for (const r of remaining) {
     const mine = await (deps.listByLabel ?? docker.listByLabel)(`cynchor.range.match=${r.id}`).catch(() => null);
     if (mine === null) return result; // cannot tell what is owned, so sweep nothing this round
     for (const id of mine.containers) owned.add(id);
+    for (const id of mine.networks) owned.add(id);
   }
   const found = await (deps.listByLabel ?? docker.listByLabel)(RANGE_LABEL).catch(() => null);
   if (found === null) return result;

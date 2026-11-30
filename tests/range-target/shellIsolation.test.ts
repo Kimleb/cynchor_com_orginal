@@ -9,6 +9,8 @@ process.env.IP_HASH_SALT ??= 'test-only-salt';
 type Orch = typeof import('../../src/lib/range-runtime/orchestrator');
 type Shell = typeof import('../../src/lib/range-runtime/shellOrchestrator');
 type Dock = typeof import('../../src/lib/range-runtime/dockerClient');
+type Db = typeof import('../../src/lib/db');
+let dbm: Db;
 let orch: Orch;
 let shell: Shell;
 let dock: Dock;
@@ -22,6 +24,7 @@ before(async () => {
   orch = await import('../../src/lib/range-runtime/orchestrator');
   shell = await import('../../src/lib/range-runtime/shellOrchestrator');
   dock = await import('../../src/lib/range-runtime/dockerClient');
+  dbm = await import('../../src/lib/db');
   hostListener = net.createServer((s) => s.end('HOST-SECRET'));
   await new Promise<void>((r) => hostListener.listen(0, '0.0.0.0', r));
   hostPort = (hostListener.address() as AddressInfo).port;
@@ -35,7 +38,25 @@ after(async () => {
   for (const n of left.networks) await dock.removeNetwork(n).catch(() => {});
 });
 const sh = (id: string, cmd: string) => dock.execInContainer(id, ['sh', '-c', cmd]);
+const ipOn = async (id: string, net: string) => (await dock.inspectContainer(id))!.NetworkSettings.Networks[net].IPAddress;
 const ipOf = async (id: string) => Object.values((await dock.inspectContainer(id))!.NetworkSettings.Networks)[0].IPAddress;
+const netsOf = async (id: string) => Object.keys((await dock.inspectContainer(id))!.NetworkSettings.Networks);
+// Background TCP listener that keeps accepting (nc -l exits after one connection).
+const listen = (id: string, port: number) => sh(id, `(while true; do nc -l -p ${port} >/dev/null 2>&1; done) >/dev/null 2>&1 &`);
+// Throwaway probe on the SAME network as a shell, with CAP_NET_RAW. Real shells drop every capability, so `ping` inside
+// them fails with "permission denied" no matter what the network allows; the probe has the same routes/firewall view as
+// the shell but is able to send ICMP, which is what makes an ICMP result attributable to the network layer.
+async function probeOn(net: string, name: string): Promise<string> {
+  const id = await dock.createContainer(name, {
+    Image: shell.SHELL_IMAGE_TAG, User: 'hacker', Labels: { [orch.RANGE_LABEL]: '1' }, Cmd: ['sleep', '120'], Entrypoint: ['/sbin/tini', '--'],
+    HostConfig: { NetworkMode: net, CapDrop: ['ALL'], CapAdd: ['NET_RAW'], SecurityOpt: ['no-new-privileges'], ReadonlyRootfs: true },
+    NetworkingConfig: { EndpointsConfig: { [net]: {} } },
+  });
+  await dock.startContainer(id);
+  return id;
+}
+const getRow = (m: string) => dbm.getActiveRangeMatch(m)!;
+const pingOk = async (probe: string, ip: string) => (await sh(probe, `ping -c1 -W2 ${ip}`)).exitCode === 0;
 test('a Red shell reaches only its own match target, nothing else', { timeout: 600_000 }, async () => {
   const a = await orch.startMatch(A, { userId: 'user_op_001' });
   const b = await orch.startMatch(B);
@@ -45,11 +66,16 @@ test('a Red shell reaches only its own match target, nothing else', { timeout: 6
   assert.notEqual(shellA, shellA2, 'one shell per player');
   assert.equal(await shell.startShell(A, 'red_player_1'), shellA, 'reconnect reuses the same shell');
   const netInfo = await dock.inspectContainer(shellA);
-  assert.deepEqual(Object.keys(netInfo!.NetworkSettings.Networks), [`range-net-${a.id.slice(4, 16)}`], 'attached to exactly the match network');
-  const ipTargetA = await ipOf(a.container_id!);
+  const netA = Object.keys(netInfo!.NetworkSettings.Networks);
+  assert.equal(netA.length, 1, 'attached to exactly one network');
+  assert.match(netA[0], new RegExp(`^range-net-${a.id.slice(4, 16)}-[0-9a-f]{12}$`), "that network is the player's private one");
+  assert.notEqual(netA[0], `range-net-${a.id.slice(4, 16)}`, 'not the target-only match network');
+  assert.notDeepEqual(await netsOf(shellA2), netA, 'teammates sit on different networks');
+  assert.ok((await netsOf(a.container_id!)).includes(netA[0]), 'the target is attached to the shell network');
+  assert.equal((await dock.inspectNetwork(netA[0]))?.Internal, true, 'player network is internal');
+  const ipTargetA = await ipOn(a.container_id!, netA[0]);
   const ipTargetB = await ipOf(b.container_id!);
   const ipShellB = await ipOf(shellB);
-  const ipShellA2 = await ipOf(shellA2);
   const tcp = async (host: string, port: number) => (await sh(shellA, `nc -z -w 3 ${host} ${port}`)).exitCode === 0;
   // Positive controls: the probe tools work from inside the shell, so every "false" below means "no route".
   assert.equal(await tcp(ipTargetA, 8080), true, 'nc reaches own target');
@@ -71,6 +97,43 @@ test('a Red shell reaches only its own match target, nothing else', { timeout: 6
   assert.equal(await tcp('example.com', 80), false, 'no DNS/internet');
   assert.equal((await sh(shellA, 'curl -s -m 3 http://example.com/ >/dev/null')).exitCode === 0, false);
   assert.equal((await dock.inspectNetwork(a.network_id!))?.Internal, true);
+});
+test('Red shells of one match cannot reach each other (TCP, name resolution, ICMP), only the target', { timeout: 300_000 }, async () => {
+  const row = getRow(A);
+  const short = row.id.slice(4, 16);
+  const shell1 = await shell.startShell(A, 'red_player_1');
+  const shell2 = await shell.startShell(A, 'red_player_2');
+  const [net1] = await netsOf(shell1);
+  const [net2] = await netsOf(shell2);
+  assert.notEqual(net1, net2);
+  const ip2 = await ipOn(shell2, net2);
+  const shell2Name = `range-shell-${short}-${net2.slice(-12)}`;
+  assert.equal((await dock.inspectContainer(shell2Name))?.Id, shell2, 'sanity: shell2 name is what the test probes');
+  await listen(shell2, 9000);
+  let up = false;
+  for (let i = 0; i < 10 && !up; i++) { up = (await sh(shell2, `nc -z -w 2 ${ip2} 9000`)).exitCode === 0; if (!up) await new Promise((r) => setTimeout(r, 300)); }
+  assert.equal(up, true, 'control: teammate listener is up from inside its own shell');
+  const t = await sh(shell1, `nc -zv -w 3 ${ip2} 9000 2>&1`);
+  assert.notEqual(t.exitCode, 0, 'teammate port must be unreachable');
+  assert.match(t.output, /timed out|unreachable/i, `denied by the network (got: ${t.output.trim()})`);
+  assert.notEqual((await sh(shell1, `getent hosts ${shell2Name}`)).exitCode, 0, 'teammate shell name does not resolve');
+  assert.equal((await sh(shell2, `getent hosts ${shell2Name}`)).exitCode, 0, 'control: the same name resolves on its own network');
+  assert.match((await sh(shell1, `curl -s -m 5 http://range-target-${short}:8080/healthz`)).output, /"ok":true/, 'own target reachable by name');
+  // ICMP at the network layer, using probes that hold CAP_NET_RAW on each player's network (real shells have no caps).
+  const probe1 = await probeOn(net1, `range-probe-${unique}-1`);
+  const probe2 = await probeOn(net2, `range-probe-${unique}-2`);
+  try {
+    assert.equal(await pingOk(probe1, await ipOn(shell1, net1)), true, 'control: probe pings its own shell on the same network');
+    assert.equal(await pingOk(probe1, await ipOn(row.container_id!, net1)), true, 'control: probe pings the target on its network');
+    assert.equal(await pingOk(probe1, ip2), false, 'no ICMP to teammate shell');
+    assert.equal(await pingOk(probe1, await ipOn(probe2, net2)), false, 'no ICMP to teammate probe');
+    const out = (await sh(probe1, `ping -c1 -W2 ${ip2} 2>&1`)).output;
+    assert.match(out, /unreachable|100% packet loss/i, `ICMP dropped by the network (got: ${out.trim()})`);
+    assert.doesNotMatch(out, /permission denied|not found/i, 'failure is not a capability/binary problem');
+  } finally {
+    await dock.removeContainer(probe1).catch(() => {});
+    await dock.removeContainer(probe2).catch(() => {});
+  }
 });
 test('the shell image ships the required tooling', { timeout: 120_000 }, async () => {
   const id = await shell.startShell(A, 'red_player_1');

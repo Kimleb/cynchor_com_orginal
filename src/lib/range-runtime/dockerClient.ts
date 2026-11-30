@@ -115,6 +115,11 @@ export async function createNetwork(name: string, labels: Record<string, string>
   return r.Id;
 }
 
+// Attaches an existing container to an additional network (the target joins each Red player's private network).
+export async function connectNetwork(network: string, container: string): Promise<void> {
+  const r = await request('POST', `/networks/${encodeURIComponent(network)}/connect`, { Container: container });
+  if (![200, 204].includes(r.status)) throw new DockerError(r.status, `connect network -> ${r.status}: ${r.body.toString().slice(0, 200)}`);
+}
 export async function removeNetwork(id: string): Promise<void> {
   const r = await request('DELETE', `/networks/${encodeURIComponent(id)}`);
   if (![200, 204, 404].includes(r.status)) throw new DockerError(r.status, `remove network -> ${r.status}: ${r.body.toString().slice(0, 200)}`);

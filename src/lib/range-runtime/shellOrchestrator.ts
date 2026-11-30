@@ -1,5 +1,6 @@
-// Red shells: one hardened attacker-toolbox container per (match, Red player), attached ONLY to the match's own
-// internal network (the one the target is on). Teardown happens in orchestrator.ts alongside the target.
+// Red shells: one hardened attacker-toolbox container per (match, Red player). Each shell sits on its OWN internal
+// network (range-net-<match>-<player>) that only the match target is also attached to, so a player's shell reaches
+// the target and nothing else: not teammates' shells, not other matches, not the host or internet. Teardown happens in orchestrator.ts alongside the target.
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as docker from './dockerClient';
@@ -42,7 +43,22 @@ async function createShell(matchId: string, userId: string): Promise<string> {
   if (existing) await docker.removeContainer(existing.Id).catch(() => {});
   await ensureShellImage();
   const labels = { [RANGE_LABEL]: '1', [SHELL_LABEL]: '1', 'cynchor.range.match': row.id, 'cynchor.range.shell.user': userKey(userId) };
-  const net = `range-net-${short}`;
+  const net = `range-net-${short}-${userKey(userId)}`;
+  let netId: string;
+  try {
+    netId = await docker.createNetwork(net, labels);
+  } catch (e) {
+    const have = await docker.inspectNetwork(net); // left over from a previous shell of this player
+    if (have === null) throw e;
+    netId = have.Id;
+  }
+  const dropNet = () => docker.removeNetwork(netId).catch(() => {});
+  try {
+    if (!(await docker.inspectContainer(row.container_id!))?.NetworkSettings.Networks[net]) await docker.connectNetwork(netId, row.container_id!);
+  } catch (e) {
+    await dropNet();
+    throw e;
+  }
   const id = await docker.createContainer(name, {
     Image: SHELL_IMAGE_TAG,
     User: SHELL_USER,
@@ -73,12 +89,14 @@ async function createShell(matchId: string, userId: string): Promise<string> {
     await docker.startContainer(id);
   } catch (e) {
     await docker.removeContainer(id).catch(() => {});
+    await dropNet();
     throw e;
   }
   // The match may have ended while the image was building; never leave a shell behind a destroyed match.
   const still = getActiveRangeMatch(matchId);
   if (!still || still.id !== row.id) {
     await docker.removeContainer(id).catch(() => {});
+    await dropNet();
     throw new Error('match ended while the shell was starting');
   }
   // Record the shell's address on the match network so the scorer can attribute target access-log lines (src=<ip>) to this player.

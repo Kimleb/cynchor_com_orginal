@@ -110,8 +110,10 @@ async function pumpLogs(rangeId: string): Promise<void> {
 
 async function teardown(containerId: string | null, networkId: string | null, rowId?: string): Promise<void> {
   // Every container labelled with this match (Red shells) goes first: a network cannot be removed while one is attached.
+  let extraNetworks: string[] = [];
   if (rowId) {
     const found = await docker.listByLabel(`cynchor.range.match=${rowId}`).catch(() => ({ containers: [] as string[], networks: [] as string[] }));
+    extraNetworks = found.networks.filter((n) => n !== networkId); // the per-player shell networks
     for (const id of found.containers.filter((c) => c !== containerId)) {
       await docker.stopContainer(id, 1).catch(() => {});
       await docker.removeContainer(id).catch(() => {});
@@ -121,6 +123,7 @@ async function teardown(containerId: string | null, networkId: string | null, ro
     await docker.stopContainer(containerId, 2).catch(() => {});
     await docker.removeContainer(containerId).catch(() => {});
   }
+  for (const n of extraNetworks) await docker.removeNetwork(n).catch(() => {});
   if (networkId) await docker.removeNetwork(networkId).catch(() => {});
 }
 

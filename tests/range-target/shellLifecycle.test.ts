@@ -122,10 +122,12 @@ test('a match past its timeout takes its shells with it', { timeout: 300_000 }, 
   const T = `${M}_t`;
   const row = await orch.startMatch(T, { timeoutMs: 20_000 });
   const id = await shell.startShell(T, 'red_player_1');
+  const [shellNet] = Object.keys((await dock.inspectContainer(id))!.NetworkSettings.Networks);
   for (let i = 0; i < 80 && dbm.getRangeMatchById(row.id)?.status === 'RUNNING'; i++) await new Promise((r) => setTimeout(r, 500));
   assert.equal(dbm.getRangeMatchById(row.id)?.status, 'TIMEOUT');
   // The row is ended first, then containers and network are torn down; wait for the teardown to finish.
   for (let i = 0; i < 60 && (await dock.inspectNetwork(row.network_id!)) !== null; i++) await new Promise((r) => setTimeout(r, 500));
   assert.equal(await dock.inspectContainer(id), null);
   assert.equal(await dock.inspectNetwork(row.network_id!), null);
+  assert.equal(await dock.inspectNetwork(shellNet), null, "the player's private shell network is removed too");
 });
