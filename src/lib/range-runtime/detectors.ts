@@ -19,7 +19,9 @@ function raise(sessionId: string, line: string) {
 }
 export function startDetector(rowId: string, sessionId: string): void {
   if (dets.has(rowId)) return;
-  const child = spawn(process.env.RANGE_DETECTOR_PYTHON || 'python3', ['-u', DETECTOR_SCRIPT], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // turbopackIgnore: the interpreter and script path resolve at runtime on the custom Node server; without this,
+  // Turbopack's file tracer would bundle the entire project into the serverless output (breaks Vercel deploys).
+  const child = spawn(/* turbopackIgnore: true */ process.env.RANGE_DETECTOR_PYTHON || 'python3', ['-u', DETECTOR_SCRIPT], { stdio: ['pipe', 'pipe', 'pipe'] });
   const det: Det = { child, sessionId, buf: '' };
   // A detector must never keep the Node process alive (tests and shutdown): the child ends when its stdin closes.
   child.unref();

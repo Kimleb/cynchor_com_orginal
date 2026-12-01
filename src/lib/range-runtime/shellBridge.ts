@@ -58,9 +58,11 @@ const activeRecordings: Set<string> = (gl.__rangeActiveRecordings ??= new Set())
 export function pruneRecordings(dir = recordingDir(), quota = sessionQuotaBytes()): string[] {
   let entries: Array<{ file: string; size: number; mtime: number }>;
   try {
-    entries = fs.readdirSync(dir).filter((f) => f.endsWith('.cast')).map((f) => {
-      const full = path.join(dir, f);
-      const st = fs.statSync(full);
+    // turbopackIgnore: the recordings dir is resolved at runtime (env-overridable) on the custom Node server; without
+    // these, Turbopack's file tracer bundles the entire project into the serverless output (breaks Vercel deploys).
+    entries = fs.readdirSync(/* turbopackIgnore: true */ dir).filter((f) => f.endsWith('.cast')).map((f) => {
+      const full = path.join(/* turbopackIgnore: true */ dir, f);
+      const st = fs.statSync(/* turbopackIgnore: true */ full);
       return { file: full, size: st.size, mtime: st.mtimeMs };
     });
   } catch {
