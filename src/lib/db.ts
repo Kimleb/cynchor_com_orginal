@@ -323,6 +323,33 @@ function initSchema(db: DatabaseSync) {
       vault_remaining INTEGER NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    -- Matchmaking overhaul: ad-hoc matchroom membership (RANDOM pools / FRIENDLY rooms).
+    -- Side is chosen per member and a weighted captain is flagged at start; keyed by (session_id, user_id).
+    CREATE TABLE IF NOT EXISTS matchroom_members (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      side TEXT,
+      is_captain INTEGER DEFAULT 0,
+      joined_at TEXT NOT NULL,
+      UNIQUE(session_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS matchroom_members_session ON matchroom_members(session_id);
+
+    -- Matchmaking overhaul: per-match, per-side team chat. Isolation mirrors the rangeTag RED/BLUE model;
+    -- every read/write derives the caller's side from getMatchAccess, never the request. Created here so
+    -- later features only add queries. is_assignment flags a captain's pinned delegation note.
+    CREATE TABLE IF NOT EXISTS range_chat_messages (
+      id TEXT PRIMARY KEY,
+      match_session_id TEXT NOT NULL,
+      side TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      message TEXT NOT NULL CHECK(length(message) BETWEEN 1 AND 400),
+      is_assignment INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS range_chat_messages_match_side_time ON range_chat_messages(match_session_id, side, created_at);
   `);
 
   // Try migrating audit_logs columns if table was created in older schema
@@ -382,6 +409,16 @@ function initSchema(db: DatabaseSync) {
     `ALTER TABLE match_sessions ADD COLUMN summary_json TEXT;`,
     `ALTER TABLE match_sessions ADD COLUMN roe_accepted_red INTEGER DEFAULT 0;`,
     `ALTER TABLE match_sessions ADD COLUMN roe_accepted_blue INTEGER DEFAULT 0;`,
+    // Matchmaking overhaul: mode/size/timer + FRIENDLY room ownership + solo AI config.
+    // Defaults reproduce today's behaviour: existing rows become a 3-player RANDOM match with the
+    // orchestrator-default timer (timer_minutes NULL), so no existing row or test changes meaning.
+    `ALTER TABLE match_sessions ADD COLUMN team_size INTEGER DEFAULT 3;`,
+    `ALTER TABLE match_sessions ADD COLUMN queue_mode TEXT DEFAULT 'RANDOM';`,
+    `ALTER TABLE match_sessions ADD COLUMN timer_minutes INTEGER;`,
+    `ALTER TABLE match_sessions ADD COLUMN room_code TEXT;`,
+    `ALTER TABLE match_sessions ADD COLUMN owner_user_id TEXT;`,
+    `ALTER TABLE match_sessions ADD COLUMN ai_difficulty TEXT;`,
+    `ALTER TABLE match_sessions ADD COLUMN ai_side TEXT;`,
   ];
   for (const sql of rangeAlterStatements) {
     try {

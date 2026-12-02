@@ -3,6 +3,8 @@
 import crypto from 'crypto';
 import { RULES_VERSION, TEAM_SIZE } from '@/lib/demo-team';
 import { openLocalDatabase as getDb, endLocalMatch as endMatch, endStaleLocalMatches as endStaleMatches, recordLocalAuditLog as recordAuditLog, getRangeMatch, type RangeMatchRow } from '@/lib/db';
+import { selectCaptain } from './captain';
+import { generateRoomCode } from './roomcode';
 export type Side = 'RED' | 'BLUE';
 export type EventScope = Side | 'ALL';
 export const DEFAULT_MIN_TEAM_SIZE = 2;
@@ -76,19 +78,44 @@ export function joinRangeQueue(userId: string, teamId: string, min = minTeamSize
   recordRangeEvent({ matchId: paired.sessionId, scope: 'ALL', action: 'RANGE_MATCH_PAIRED', userId, details: `${paired.redTeamId} (RED) vs ${paired.blueTeamId} (BLUE)` });
   return { kind: 'matched', ...paired, created: true };
 }
-export type MatchAccess = { sessionId: string; side: Side; matchActive: boolean; range: RangeMatchRow | undefined };
-// Side comes from team membership in the database, never from the request. Null means not a member (or no such range match).
+export type MatchAccess = {
+  sessionId: string;
+  side: Side;
+  matchActive: boolean;
+  range: RangeMatchRow | undefined;
+  queueMode: string;
+  teamSize: number;
+  timerMinutes: number | null;
+  isCaptain: boolean;
+};
+// Side comes from the database (team membership for the legacy team queue, matchroom membership for
+// RANDOM/FRIENDLY rooms), never from the request. Null means not a member, no such range match, or a
+// matchroom member who has not picked a side yet (no resolvable side to gate a live route on).
 export function getMatchAccess(userId: string, sessionId: string): MatchAccess | null {
   const row = getDb().prepare(`
-    SELECT ms.id AS id, ms.status AS status,
-           CASE WHEN rtm.user_id IS NOT NULL THEN 'RED' ELSE 'BLUE' END AS side
+    SELECT ms.id AS id, ms.status AS status, ms.queue_mode AS queue_mode, ms.team_size AS team_size, ms.timer_minutes AS timer_minutes,
+           CASE WHEN rtm.user_id IS NOT NULL THEN 'RED' WHEN btm.user_id IS NOT NULL THEN 'BLUE' ELSE mm.side END AS side,
+           COALESCE(mm.is_captain, 0) AS is_captain
     FROM match_sessions ms
     LEFT JOIN team_members rtm ON rtm.team_id = ms.red_team_id AND rtm.user_id = ?
     LEFT JOIN team_members btm ON btm.team_id = ms.blue_team_id AND btm.user_id = ?
-    WHERE ms.id = ? AND ms.mode = 'RANGE' AND (rtm.user_id IS NOT NULL OR btm.user_id IS NOT NULL)
-  `).get(userId, userId, sessionId) as { id: string; status: string; side: Side } | undefined;
+    LEFT JOIN matchroom_members mm ON mm.session_id = ms.id AND mm.user_id = ?
+    WHERE ms.id = ? AND ms.mode = 'RANGE' AND (rtm.user_id IS NOT NULL OR btm.user_id IS NOT NULL OR mm.user_id IS NOT NULL)
+  `).get(userId, userId, userId, sessionId) as
+    | { id: string; status: string; queue_mode: string | null; team_size: number | null; timer_minutes: number | null; side: Side | null; is_captain: number }
+    | undefined;
   if (row === undefined) return null;
-  return { sessionId: row.id, side: row.side, matchActive: row.status === 'ACTIVE', range: getRangeMatch(row.id) };
+  if (row.side !== 'RED' && row.side !== 'BLUE') return null;
+  return {
+    sessionId: row.id,
+    side: row.side,
+    matchActive: row.status === 'ACTIVE',
+    range: getRangeMatch(row.id),
+    queueMode: row.queue_mode ?? 'RANDOM',
+    teamSize: row.team_size ?? TEAM_SIZE,
+    timerMinutes: row.timer_minutes,
+    isCaptain: Number(row.is_captain) === 1,
+  };
 }
 export type AckResult = { kind: 'ok'; alertId: number } | { kind: 'not_found' } | { kind: 'already' };
 // Records RANGE_ALERT_ACKNOWLEDGED for a RANGE_ALERT_RAISED row of this match. An alert of another match counts as not found.
@@ -156,4 +183,276 @@ export async function endRangeSession(sessionId: string, reason: EndReason, stop
     details: `reason=${reason} winner=${winner} vault_cents=${vault ?? 'unknown'} mvp_red=${fmt(mvps.red)} mvp_blue=${fmt(mvps.blue)}`,
   });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Matchmaking overhaul: RANDOM pools and FRIENDLY rooms.
+//
+// RANDOM and FRIENDLY matches track membership in `matchroom_members` (keyed by session_id+user_id),
+// not the legacy team tables, so a match can be any size (1v1/2v2/3v3) and each member picks their own
+// side. A room lives as a match_sessions row with mode='RANGE' and status='OPEN' until it is started,
+// at which point status flips to 'ACTIVE' exactly like the legacy team queue leaves it for startMatch.
+// The container/scorer wiring (startMatch, getMatchAccess side derivation, endRangeSession) is shared.
+// ---------------------------------------------------------------------------
+export type TeamSize = 1 | 2 | 3;
+export const TEAM_SIZES: readonly TeamSize[] = [1, 2, 3];
+export const FRIENDLY_TIMER_CHOICES: readonly number[] = [15, 25, 35, 50];
+export const RANDOM_TIMER_MINUTES = 30;
+
+export function isTeamSize(n: unknown): n is TeamSize {
+  return n === 1 || n === 2 || n === 3;
+}
+
+type MatchroomSession = {
+  id: string;
+  status: string;
+  queue_mode: string | null;
+  team_size: number | null;
+  timer_minutes: number | null;
+  owner_user_id: string | null;
+  room_code: string | null;
+};
+
+function getMatchroomSession(sessionId: string): MatchroomSession | undefined {
+  return getDb().prepare('SELECT id, status, queue_mode, team_size, timer_minutes, owner_user_id, room_code FROM match_sessions WHERE id = ?')
+    .get(sessionId) as MatchroomSession | undefined;
+}
+
+function sideCounts(sessionId: string): { red: number; blue: number; total: number } {
+  const rows = getDb().prepare('SELECT side, COUNT(*) AS n FROM matchroom_members WHERE session_id = ? GROUP BY side')
+    .all(sessionId) as Array<{ side: Side | null; n: number }>;
+  let red = 0, blue = 0, total = 0;
+  for (const r of rows) {
+    total += Number(r.n);
+    if (r.side === 'RED') red = Number(r.n);
+    else if (r.side === 'BLUE') blue = Number(r.n);
+  }
+  return { red, blue, total };
+}
+
+function addMatchroomMember(sessionId: string, userId: string, side: Side | null) {
+  getDb().prepare('INSERT INTO matchroom_members (id, session_id, user_id, side, is_captain, joined_at) VALUES (?, ?, ?, ?, 0, ?)')
+    .run(`mrm_${crypto.randomUUID()}`, sessionId, userId, side, new Date().toISOString());
+}
+
+// Assigns exactly one weighted-random captain per side for a size>=2 match; clears any prior flag.
+// 1v1 (and solo) have no captain. The rng is injectable so a test can make the outcome deterministic.
+function assignCaptains(sessionId: string, teamSize: number, rng: () => number = Math.random) {
+  const db = getDb();
+  db.prepare('UPDATE matchroom_members SET is_captain = 0 WHERE session_id = ?').run(sessionId);
+  if (teamSize < 2) return;
+  for (const side of ['RED', 'BLUE'] as const) {
+    const members = (db.prepare('SELECT user_id FROM matchroom_members WHERE session_id = ? AND side = ? ORDER BY joined_at, id')
+      .all(sessionId, side) as Array<{ user_id: string }>).map((r) => r.user_id);
+    if (members.length === 0) continue;
+    const captain = selectCaptain(members, rng);
+    db.prepare('UPDATE matchroom_members SET is_captain = 1 WHERE session_id = ? AND user_id = ?').run(sessionId, captain);
+  }
+}
+
+export type RandomQueueResult =
+  | { kind: 'invalid' }
+  | { kind: 'busy' }
+  | { kind: 'queued'; sessionId: string }
+  | { kind: 'matched'; sessionId: string };
+
+// Pools the caller into an OPEN RANDOM room of the SAME team_size with a free slot on their chosen side,
+// or opens a new one. When the room fills (team_size players per side) it flips to ACTIVE and, for size>=2,
+// a weighted captain is assigned per side. Same atomic BEGIN IMMEDIATE discipline as joinRangeQueue so two
+// callers can never claim the same final slot.
+export function joinRandomQueue(userId: string, side: Side, teamSize: number): RandomQueueResult {
+  if ((side !== 'RED' && side !== 'BLUE') || !isTeamSize(teamSize)) return { kind: 'invalid' };
+  const db = getDb();
+  // Already sitting in an open room? Return it rather than double-queueing the same player.
+  const open = db.prepare(`
+    SELECT mm.session_id AS id FROM matchroom_members mm JOIN match_sessions ms ON ms.id = mm.session_id
+    WHERE mm.user_id = ? AND ms.status = 'OPEN' AND ms.queue_mode = 'RANDOM' LIMIT 1
+  `).get(userId) as { id: string } | undefined;
+  if (open !== undefined) return { kind: 'busy' };
+
+  const now = new Date().toISOString();
+  let outcome: RandomQueueResult = { kind: 'invalid' };
+  let filled: string | null = null;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // An OPEN RANDOM room of this size with a free slot on this side that the caller is not already in.
+    const room = db.prepare(`
+      SELECT ms.id AS id FROM match_sessions ms
+      WHERE ms.status = 'OPEN' AND ms.queue_mode = 'RANDOM' AND ms.team_size = ?
+        AND (SELECT COUNT(*) FROM matchroom_members mm WHERE mm.session_id = ms.id AND mm.side = ?) < ?
+        AND NOT EXISTS (SELECT 1 FROM matchroom_members mm WHERE mm.session_id = ms.id AND mm.user_id = ?)
+      ORDER BY ms.created_at ASC, ms.id ASC LIMIT 1
+    `).get(teamSize, side, teamSize, userId) as { id: string } | undefined;
+
+    let sessionId: string;
+    if (room !== undefined) {
+      sessionId = room.id;
+      addMatchroomMember(sessionId, userId, side);
+    } else {
+      sessionId = `match_${crypto.randomUUID()}`;
+      db.prepare("INSERT INTO match_sessions (id, mode, status, queue_mode, team_size, timer_minutes, created_at) VALUES (?, 'RANGE', 'OPEN', 'RANDOM', ?, ?, ?)")
+        .run(sessionId, teamSize, RANDOM_TIMER_MINUTES, now);
+      addMatchroomMember(sessionId, userId, side);
+    }
+    const counts = sideCounts(sessionId);
+    if (counts.red === teamSize && counts.blue === teamSize) {
+      db.prepare("UPDATE match_sessions SET status = 'ACTIVE' WHERE id = ?").run(sessionId);
+      filled = sessionId;
+      outcome = { kind: 'matched', sessionId };
+    } else {
+      outcome = { kind: 'queued', sessionId };
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  if (filled !== null) {
+    const ts = Number(getMatchroomSession(filled)?.team_size ?? teamSize);
+    assignCaptains(filled, ts);
+    recordRangeEvent({ matchId: filled, scope: 'ALL', action: 'RANGE_MATCH_PAIRED', userId, details: `random ${ts}v${ts}` });
+  }
+  return outcome;
+}
+
+export type FriendlyCreateResult = { kind: 'invalid' } | { kind: 'created'; sessionId: string; roomCode: string };
+
+// Opens a FRIENDLY room owned by the caller. The owner joins as a member with no side yet; everyone picks
+// a side before the owner starts it. timerMinutes must be one of the allowed choices.
+export function createFriendlyRoom(userId: string, teamSize: number, timerMinutes: number): FriendlyCreateResult {
+  if (!isTeamSize(teamSize) || !FRIENDLY_TIMER_CHOICES.includes(timerMinutes)) return { kind: 'invalid' };
+  const db = getDb();
+  const sessionId = `match_${crypto.randomUUID()}`;
+  const roomCode = generateRoomCode();
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare("INSERT INTO match_sessions (id, mode, status, queue_mode, team_size, timer_minutes, room_code, owner_user_id, created_at) VALUES (?, 'RANGE', 'OPEN', 'FRIENDLY', ?, ?, ?, ?, ?)")
+      .run(sessionId, teamSize, timerMinutes, roomCode, userId, now);
+    addMatchroomMember(sessionId, userId, null);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return { kind: 'created', sessionId, roomCode };
+}
+
+export type FriendlyJoinResult =
+  | { kind: 'not_found' }
+  | { kind: 'full' }
+  | { kind: 'joined'; sessionId: string };
+
+// Joins an OPEN FRIENDLY room by its code. Idempotent for a member already in the room. Rejects once the
+// room holds its full roster (2 * team_size players).
+export function joinFriendlyRoom(userId: string, roomCode: string): FriendlyJoinResult {
+  const db = getDb();
+  const code = typeof roomCode === 'string' ? roomCode.trim().toUpperCase() : '';
+  if (code === '') return { kind: 'not_found' };
+  let result: FriendlyJoinResult = { kind: 'not_found' };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const room = db.prepare("SELECT id, team_size FROM match_sessions WHERE room_code = ? AND queue_mode = 'FRIENDLY' AND status = 'OPEN' LIMIT 1")
+      .get(code) as { id: string; team_size: number } | undefined;
+    if (room === undefined) {
+      result = { kind: 'not_found' };
+    } else if (db.prepare('SELECT 1 AS ok FROM matchroom_members WHERE session_id = ? AND user_id = ?').get(room.id, userId) !== undefined) {
+      result = { kind: 'joined', sessionId: room.id };
+    } else if (sideCounts(room.id).total >= Number(room.team_size) * 2) {
+      result = { kind: 'full' };
+    } else {
+      addMatchroomMember(room.id, userId, null);
+      result = { kind: 'joined', sessionId: room.id };
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
+}
+
+export type PickSideResult =
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
+  | { kind: 'invalid' }
+  | { kind: 'imbalance'; side: Side; max: number }
+  | { kind: 'ok'; side: Side };
+
+// Sets the caller's side in an OPEN room. Rejects (never silently reassigns) if the chosen side already
+// holds team_size members, surfacing an imbalance the UI shows. A member re-picking their current side is a no-op ok.
+export function pickSide(userId: string, sessionId: string, side: Side): PickSideResult {
+  if (side !== 'RED' && side !== 'BLUE') return { kind: 'invalid' };
+  const db = getDb();
+  let result: PickSideResult = { kind: 'not_found' };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const session = getMatchroomSession(sessionId);
+    if (session === undefined || session.status !== 'OPEN') {
+      result = { kind: 'not_found' };
+    } else {
+      const member = db.prepare('SELECT side FROM matchroom_members WHERE session_id = ? AND user_id = ?').get(sessionId, userId) as { side: Side | null } | undefined;
+      if (member === undefined) {
+        result = { kind: 'forbidden' };
+      } else if (member.side === side) {
+        result = { kind: 'ok', side };
+      } else {
+        const teamSize = Number(session.team_size ?? TEAM_SIZE);
+        const onSide = Number((db.prepare('SELECT COUNT(*) AS n FROM matchroom_members WHERE session_id = ? AND side = ? AND user_id <> ?').get(sessionId, side, userId) as { n: number }).n);
+        if (onSide >= teamSize) {
+          result = { kind: 'imbalance', side, max: teamSize };
+        } else {
+          db.prepare('UPDATE matchroom_members SET side = ? WHERE session_id = ? AND user_id = ?').run(side, sessionId, userId);
+          result = { kind: 'ok', side };
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return result;
+}
+
+export type FinalizeResult =
+  | { kind: 'not_found' }
+  | { kind: 'forbidden' }
+  | { kind: 'not_ready'; reason: 'not_full' | 'unbalanced' }
+  | { kind: 'started'; sessionId: string; teamSize: number; timerMinutes: number };
+
+// Owner-only start of a FRIENDLY room. Requires the room full and balanced (team_size per side). Assigns one
+// weighted captain per side for size>=2 and flips the session to ACTIVE so the caller's route can startMatch.
+export function finalizeAndStart(ownerUserId: string, sessionId: string, rng: () => number = Math.random): FinalizeResult {
+  const db = getDb();
+  let result: FinalizeResult = { kind: 'not_found' };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const session = getMatchroomSession(sessionId);
+    if (session === undefined || session.status !== 'OPEN') {
+      result = { kind: 'not_found' };
+    } else if (session.owner_user_id !== ownerUserId) {
+      result = { kind: 'forbidden' };
+    } else {
+      const teamSize = Number(session.team_size ?? TEAM_SIZE);
+      const counts = sideCounts(sessionId);
+      if (counts.total !== teamSize * 2) {
+        result = { kind: 'not_ready', reason: 'not_full' };
+      } else if (counts.red !== teamSize || counts.blue !== teamSize) {
+        result = { kind: 'not_ready', reason: 'unbalanced' };
+      } else {
+        assignCaptains(sessionId, teamSize, rng);
+        db.prepare("UPDATE match_sessions SET status = 'ACTIVE' WHERE id = ?").run(sessionId);
+        result = { kind: 'started', sessionId, teamSize, timerMinutes: Number(session.timer_minutes ?? RANDOM_TIMER_MINUTES) };
+      }
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  if (result.kind === 'started') {
+    recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_MATCH_PAIRED', userId: ownerUserId, details: `friendly ${result.teamSize}v${result.teamSize}` });
+  }
+  return result;
 }
