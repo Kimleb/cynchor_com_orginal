@@ -7,6 +7,7 @@ import { VAULT_START_CENTS } from './reports';
 import { containerTransport } from './targetHttp';
 import { CHECKS, EXPLOIT_EVIDENCE, EXPLOIT_IDS, EXPLOIT_PATHS, checkHealth, isFailedLogin, readVaultBalance, type ExploitId, type RequestEvidence, type Transport } from './exploitChecks';
 import { endRangeSession, recordRangeEvent, type EndReason, type StopFn } from './lobby';
+import { evaluateForfeit } from './presence';
 export const SCORE_INTERVAL_MS = 5000;
 // Full lockdown: every known exploit check reports blocked on this many consecutive ticks.
 export const LOCKDOWN_TICKS = 3;
@@ -73,6 +74,16 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
     await endRangeSession(sessionId, 'timeout', stop);
     scorer.state.delete(sessionId);
     return { status: 'ended', reason: 'timeout' };
+  }
+  // Forfeit by disconnect: a side whose every player has run out the 60s reconnect window loses and the surviving
+  // side wins. A single disconnect in a 2v2/3v3 leaves teammates, so the match continues (handled in evaluateForfeit).
+  const forfeit = evaluateForfeit(sessionId);
+  if (forfeit !== null) {
+    const name = (s: 'RED' | 'BLUE') => (s === 'RED' ? 'Red' : 'Blue');
+    recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_FORFEIT', details: `${name(forfeit.loser)} team has no remaining players - ${name(forfeit.winner)} wins by forfeit` });
+    await endRangeSession(sessionId, 'forfeit', stop, forfeit.winner);
+    scorer.state.delete(sessionId);
+    return { status: 'ended', reason: 'forfeit' };
   }
   const t = (deps.transport ?? containerTransport)(rtm.container_id);
   // A target that is down or restarting is not "blocked": skip the tick.

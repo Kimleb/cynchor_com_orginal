@@ -166,17 +166,38 @@ export function computeMvps(sessionId: string): { red: { userId: string; count: 
   };
   return { red: pick('RANGE_EXPLOIT_LANDED', teams.red_team_id), blue: pick('RANGE_PATCH_APPLIED', teams.blue_team_id) };
 }
-export type EndReason = 'vault-zero' | 'timeout' | 'killed' | 'ended' | 'lockdown';
-const RANGE_STOP_REASON = { 'vault-zero': 'ENDED', timeout: 'TIMEOUT', killed: 'KILLED', ended: 'ENDED', lockdown: 'ENDED' } as const;
+// The members of a live match, per side, with usernames. Covers both roster models: legacy team-vs-team matches
+// (red_team_id/blue_team_id -> team_members) and RANDOM/FRIENDLY matchroom matches (matchroom_members with a side).
+// Insertion order is stable so an anonymized opposing-side snapshot can refer to members by position.
+export function getMatchRoster(sessionId: string): { RED: Array<{ userId: string; name: string }>; BLUE: Array<{ userId: string; name: string }> } {
+  const db = getDb();
+  const ms = db.prepare('SELECT red_team_id, blue_team_id FROM match_sessions WHERE id = ?').get(sessionId) as { red_team_id: string | null; blue_team_id: string | null } | undefined;
+  const red = new Map<string, string>();
+  const blue = new Map<string, string>();
+  const teamRows = (teamId: string) => db.prepare('SELECT tm.user_id AS userId, u.username AS name FROM team_members tm JOIN users u ON u.id = tm.user_id WHERE tm.team_id = ? ORDER BY tm.joined_at, tm.id').all(teamId) as Array<{ userId: string; name: string }>;
+  if (ms !== undefined) {
+    if (ms.red_team_id) for (const r of teamRows(ms.red_team_id)) red.set(r.userId, r.name);
+    if (ms.blue_team_id) for (const r of teamRows(ms.blue_team_id)) blue.set(r.userId, r.name);
+  }
+  const roomRows = db.prepare("SELECT mm.user_id AS userId, mm.side AS side, u.username AS name FROM matchroom_members mm JOIN users u ON u.id = mm.user_id WHERE mm.session_id = ? AND mm.side IN ('RED','BLUE') ORDER BY mm.joined_at, mm.id").all(sessionId) as Array<{ userId: string; side: Side; name: string }>;
+  for (const r of roomRows) (r.side === 'RED' ? red : blue).set(r.userId, r.name);
+  const toList = (m: Map<string, string>) => [...m].map(([userId, name]) => ({ userId, name }));
+  return { RED: toList(red), BLUE: toList(blue) };
+}
+
+export type EndReason = 'vault-zero' | 'timeout' | 'killed' | 'ended' | 'lockdown' | 'forfeit';
+const RANGE_STOP_REASON = { 'vault-zero': 'ENDED', timeout: 'TIMEOUT', killed: 'KILLED', ended: 'ENDED', lockdown: 'ENDED', forfeit: 'ENDED' } as const;
 export type StopFn = (sessionId: string, opts: { reason: 'ENDED' | 'TIMEOUT' | 'KILLED'; details?: string }) => Promise<boolean>;
 // Ends the container (idempotent), frees both teams exactly as endMatch() does, and writes one summary row.
 // Safe to call from the scorer, a timeout or a kill: only the caller that flips match_sessions to ENDED writes the summary.
-export async function endRangeSession(sessionId: string, reason: EndReason, stop: StopFn): Promise<boolean> {
+// `winnerOverride` is honoured only for a 'forfeit' end (where the winner is the surviving side, not derivable from the
+// reason); every other reason derives the winner exactly as before so reports.ts/dashboard-data.ts parse unchanged.
+export async function endRangeSession(sessionId: string, reason: EndReason, stop: StopFn, winnerOverride?: 'RED' | 'BLUE' | 'none'): Promise<boolean> {
   await stop(sessionId, { reason: RANGE_STOP_REASON[reason], details: reason });
   const vault = getRangeMatch(sessionId)?.vault_balance_cents ?? null;
   const mvps = computeMvps(sessionId);
   if (endMatch(sessionId) === false) return false;
-  const winner = reason === 'vault-zero' ? 'RED' : reason === 'killed' ? 'none' : 'BLUE';
+  const winner = reason === 'forfeit' ? (winnerOverride ?? 'none') : reason === 'vault-zero' ? 'RED' : reason === 'killed' ? 'none' : 'BLUE';
   const fmt = (m: { userId: string; count: number } | null) => (m ? `${m.userId}(${m.count})` : 'none');
   recordRangeEvent({
     matchId: sessionId, scope: 'ALL', action: 'RANGE_MATCH_ENDED',

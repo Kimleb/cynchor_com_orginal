@@ -3,6 +3,7 @@ import { getCurrentUser, checkRateLimit } from '@/lib/session';
 import { getMatchAccess } from '@/lib/range-runtime/lobby';
 import { startShell } from '@/lib/range-runtime/shellOrchestrator';
 import { issueShellTicket, SHELL_WS_PATH } from '@/lib/range-runtime/shellBridge';
+import { isPermanentlyOut } from '@/lib/range-runtime/presence';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // Red players only: lazily starts the caller's own shell container and returns a single-use ticket for the WebSocket
@@ -23,6 +24,9 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ ma
     }
     if (!access.matchActive || access.range === undefined || access.range.status !== 'RUNNING') {
       return NextResponse.json({ success: false, error: 'The match target is not running.' }, { status: 409 });
+    }
+    if (isPermanentlyOut(access.sessionId, user.id)) {
+      return NextResponse.json({ success: false, error: 'You are out of this match: the reconnect window has closed.' }, { status: 409 });
     }
     let containerId: string;
     try {

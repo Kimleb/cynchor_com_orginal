@@ -9,6 +9,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as docker from './dockerClient';
 import { recordRangeEvent } from './lobby';
+import { isShellFrozen } from './presence';
 export const SHELL_WS_PATH = '/api/range-shell-ws';
 export const TICKET_TTL_MS = 30_000;
 export const MAX_COMMAND_CHARS = 500;
@@ -257,6 +258,12 @@ export async function openShellSession(
   return {
     write(data) {
       if (closed) return;
+      // Freeze seam: a player who is disconnected (past the grace window) or permanently out of the match has their
+      // keystrokes dropped — never forwarded to the container, never recorded, nobody takes the shell over for them.
+      if (isShellFrozen(t.matchId, t.userId)) {
+        onData(Buffer.from('\r\n[shell frozen: you are disconnected from the match]\r\n', 'utf8'));
+        return;
+      }
       rec.input(data); // raw, before any parsing
       if (rec.failed) return finish();
       for (const line of lines.feed(data)) {

@@ -37,6 +37,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ matc
     let timer: ReturnType<typeof setInterval> | undefined;
     let cursor = 0;
     let lastVault: number | null | undefined;
+    let lastTimer: string | undefined;
     const stream = new ReadableStream({
       start(controller) {
         let closed = false;
@@ -54,6 +55,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ matc
             if (range !== undefined && range.vault_balance_cents !== lastVault) {
               lastVault = range.vault_balance_cents;
               send('vault', { balance_cents: lastVault, status: range.status });
+            }
+            // Server-authoritative countdown: both sides receive the same timeout_at. The client renders the
+            // remaining time from endsAt against a server/client offset it captures at connect, never its own clock.
+            if (range !== undefined && range.timeout_at !== lastTimer) {
+              lastTimer = range.timeout_at;
+              send('timer', { endsAt: range.timeout_at, serverNow: Date.now() });
             }
             // Read the match state before the events so the final summary row is delivered before we close.
             const sess = getDb().prepare('SELECT status FROM match_sessions WHERE id = ?').get(sessionId) as { status: string } | undefined;
