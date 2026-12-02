@@ -99,6 +99,11 @@ export default async function MatchHistoryPage() {
                       <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-surface-2 border border-border text-muted">
                         {m.mode}
                       </span>
+                      {m.mode === 'RANGE' && (
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-surface-2 border border-border text-muted">
+                          {m.queueMode === 'SOLO' ? 'Solo vs AI' : `${m.queueMode} · ${m.teamSize}v${m.teamSize}`}
+                        </span>
+                      )}
                       {m.sidePlayed && (
                         <span
                           className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold ${

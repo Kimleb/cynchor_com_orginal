@@ -531,6 +531,60 @@ export function createSoloMatch(userId: string, side: Side, difficulty: AiDiffic
   return { kind: 'created', sessionId, aiUserId, aiSide };
 }
 
+// ---------------------------------------------------------------------------
+// Read model for the matchroom UI. A room is viewable only by a member (someone in matchroom_members), and the
+// full roster is returned because a RANDOM/FRIENDLY room is a pre-match coordination screen where players pick
+// sides together. The live-match Red<->Blue isolation (presence/chat/activity/feed) is enforced elsewhere and is
+// unaffected by this lobby view.
+// ---------------------------------------------------------------------------
+export type RoomMember = { userId: string; name: string; side: Side | null; isCaptain: boolean; isOwner: boolean; isSelf: boolean };
+export type RoomView = {
+  sessionId: string;
+  status: string;
+  queueMode: string;
+  teamSize: number;
+  timerMinutes: number | null;
+  roomCode: string | null;
+  ownerUserId: string | null;
+  isOwner: boolean;
+  selfSide: Side | null;
+  selfIsCaptain: boolean;
+  members: RoomMember[];
+  counts: { red: number; blue: number };
+};
+
+export function getRoomView(userId: string, sessionId: string): RoomView | null {
+  const db = getDb();
+  const session = getMatchroomSession(sessionId);
+  if (session === undefined) return null;
+  const self = db.prepare('SELECT side, is_captain FROM matchroom_members WHERE session_id = ? AND user_id = ?').get(sessionId, userId) as { side: Side | null; is_captain: number } | undefined;
+  if (self === undefined) return null; // only a member may view a room
+  const rows = db.prepare("SELECT mm.user_id AS userId, mm.side AS side, mm.is_captain AS isCaptain, u.username AS name FROM matchroom_members mm JOIN users u ON u.id = mm.user_id WHERE mm.session_id = ? ORDER BY mm.joined_at, mm.id").all(sessionId) as Array<{ userId: string; side: Side | null; isCaptain: number; name: string }>;
+  const members: RoomMember[] = rows.map((r) => ({
+    userId: r.userId,
+    name: r.name,
+    side: r.side === 'RED' || r.side === 'BLUE' ? r.side : null,
+    isCaptain: Number(r.isCaptain) === 1,
+    isOwner: session.owner_user_id === r.userId,
+    isSelf: r.userId === userId,
+  }));
+  const counts = sideCounts(sessionId);
+  return {
+    sessionId,
+    status: session.status,
+    queueMode: session.queue_mode ?? 'RANDOM',
+    teamSize: Number(session.team_size ?? TEAM_SIZE),
+    timerMinutes: session.timer_minutes,
+    roomCode: session.room_code,
+    ownerUserId: session.owner_user_id,
+    isOwner: session.owner_user_id === userId,
+    selfSide: self.side === 'RED' || self.side === 'BLUE' ? self.side : null,
+    selfIsCaptain: Number(self.is_captain) === 1,
+    members,
+    counts: { red: counts.red, blue: counts.blue },
+  };
+}
+
 export type SoloMatchInfo = { aiSide: Side; difficulty: AiDifficulty; aiUserId: string };
 
 // Returns the AI side, difficulty and synthetic AI user for a SOLO match (null for any other match), so the scorer

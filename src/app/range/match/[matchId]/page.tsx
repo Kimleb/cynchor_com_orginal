@@ -19,5 +19,14 @@ export default async function RangeMatchPage({ params }: { params: Promise<{ mat
   if (access.side === 'BLUE') {
     for (const f of ['server.js', 'db.js']) sources[f] = readFileSync(path.join(process.cwd(), 'range-target', f), 'utf8');
   }
-  return <MatchView matchId={matchId} side={access.side} sources={sources} />;
+  return (
+    <MatchView
+      matchId={matchId}
+      side={access.side}
+      sources={sources}
+      teamSize={access.teamSize}
+      queueMode={access.queueMode}
+      isCaptain={access.isCaptain}
+    />
+  );
 }

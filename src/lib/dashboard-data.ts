@@ -60,6 +60,10 @@ export interface DashboardSummary {
 export interface MatchHistoryEntry {
   matchId: string;
   mode: string;
+  // Display-only matchmaking metadata (RANDOM / FRIENDLY / SOLO, and 1/2/3 per side). Not used in any XP or
+  // win/loss calculation; purely surfaced in the history UI.
+  queueMode: string;
+  teamSize: number;
   startedAt: string;
   status: string;
   sidePlayed: TeamSide | null;
@@ -173,6 +177,8 @@ export async function getPlayerMatchHistory(userId: string): Promise<MatchHistor
       `SELECT DISTINCT
         ms.id AS match_id,
         ms.mode AS mode,
+        ms.queue_mode AS queue_mode,
+        ms.team_size AS team_size,
         ms.side AS direct_side,
         ms.status AS status,
         ms.created_at AS created_at,
@@ -194,6 +200,8 @@ export async function getPlayerMatchHistory(userId: string): Promise<MatchHistor
     .all(userId, userId, userId)) as Array<{
     match_id: string;
     mode: string;
+    queue_mode: string | null;
+    team_size: number | null;
     direct_side: string | null;
     status: string;
     created_at: string;
@@ -250,6 +258,8 @@ export async function getPlayerMatchHistory(userId: string): Promise<MatchHistor
     return {
       matchId: r.match_id,
       mode: r.mode,
+      queueMode: r.queue_mode ?? 'RANDOM',
+      teamSize: r.team_size ?? 3,
       startedAt: r.created_at,
       status: r.status,
       sidePlayed,
