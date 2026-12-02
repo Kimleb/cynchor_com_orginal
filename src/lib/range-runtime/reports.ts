@@ -1,6 +1,7 @@
 // Read-only report and leaderboard queries over ended range matches. Database only; usernames, never emails.
 import { openLocalDatabase as getDb, getRangeMatch } from '@/lib/db';
 import { EXPLOIT_IDS, type ExploitId } from '@/lib/range-runtime/exploitChecks';
+import { chatTranscript, type ChatMessage } from '@/lib/range-runtime/chat';
 
 export const VAULT_START_CENTS = 50_000_000;
 
@@ -56,10 +57,15 @@ export type MatchReport = {
   score: { exploitsLanded: number; exploitsBlocked: number; patchesApplied: number; alertsAcknowledged: number };
   mvp: { red: { name: string; count: number } | null; blue: { name: string; count: number } | null };
   timeline: TimelineEvent[];
+  // Read-only chat transcript for the caller's own side ONLY. Present only when the report route resolves a
+  // side from getMatchAccess; a spectator (no side) never receives any transcript, and a caller never
+  // receives the opposing side's transcript.
+  chatTranscript?: ChatMessage[];
 };
 
-// Null when the match does not exist, is not a range match, or has not ended yet.
-export function buildReport(matchId: string): MatchReport | null {
+// Null when the match does not exist, is not a range match, or has not ended yet. When `viewerSide` is given
+// (the caller's side from getMatchAccess), the report carries that side's read-only chat transcript and no other.
+export function buildReport(matchId: string, viewerSide?: 'RED' | 'BLUE'): MatchReport | null {
   const db = getDb();
   const ms = db.prepare(`
     SELECT ms.status AS status, ms.created_at AS created_at, rt.name AS red_name, bt.name AS blue_name
@@ -143,6 +149,7 @@ export function buildReport(matchId: string): MatchReport | null {
     score: { exploitsLanded: count('RANGE_EXPLOIT_LANDED'), exploitsBlocked: count('RANGE_EXPLOIT_BLOCKED'), patchesApplied: count('RANGE_PATCH_APPLIED'), alertsAcknowledged: count('RANGE_ALERT_ACKNOWLEDGED') },
     mvp: { red: mvpView(summary.mvpRed), blue: mvpView(summary.mvpBlue) },
     timeline,
+    ...(viewerSide === undefined ? {} : { chatTranscript: chatTranscript(matchId, viewerSide) }),
   };
 }
 
