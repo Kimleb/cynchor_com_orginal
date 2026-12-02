@@ -5,6 +5,7 @@ import { RULES_VERSION, TEAM_SIZE } from '@/lib/demo-team';
 import { openLocalDatabase as getDb, endLocalMatch as endMatch, endStaleLocalMatches as endStaleMatches, recordLocalAuditLog as recordAuditLog, getRangeMatch, type RangeMatchRow } from '@/lib/db';
 import { selectCaptain } from './captain';
 import { generateRoomCode } from './roomcode';
+import type { AiDifficulty } from './aiOpponent';
 export type Side = 'RED' | 'BLUE';
 export type EventScope = Side | 'ALL';
 export const DEFAULT_MIN_TEAM_SIZE = 2;
@@ -476,4 +477,76 @@ export function finalizeAndStart(ownerUserId: string, sessionId: string, rng: ()
     recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_MATCH_PAIRED', userId: ownerUserId, details: `friendly ${result.teamSize}v${result.teamSize}` });
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Solo matches against a scripted external AI (see aiOpponent.ts for the seam).
+//
+// A solo match is a standard 1v1 RANGE match: the human's singleton team sits on their chosen side and a synthetic,
+// PII-free AI user on its own singleton team sits on the opposite (ai_side). Because the roster is modelled with the
+// ordinary teams/team_members rows, getMatchAccess, computeMvps, getMatchRoster and dashboard history all treat the
+// AI side exactly like a real opponent with no special-casing. The AI never has a login or heartbeat, so (unlike a
+// human) it is never subject to the disconnect/reconnect forfeit path. The container is started by the route via
+// startMatch, exactly like a paired 1v1.
+// ---------------------------------------------------------------------------
+export const SOLO_TIMER_MINUTES = 30;
+export type { AiDifficulty } from './aiOpponent';
+
+export type SoloMatchResult =
+  | { kind: 'invalid' }
+  | { kind: 'created'; sessionId: string; aiUserId: string; aiSide: Side };
+
+export function createSoloMatch(userId: string, side: Side, difficulty: AiDifficulty): SoloMatchResult {
+  if (side !== 'RED' && side !== 'BLUE') return { kind: 'invalid' };
+  if (difficulty !== 'EASY' && difficulty !== 'MEDIUM' && difficulty !== 'HARD') return { kind: 'invalid' };
+  const db = getDb();
+  const aiSide: Side = side === 'RED' ? 'BLUE' : 'RED';
+  const sessionId = `match_${crypto.randomUUID()}`;
+  const short = sessionId.slice(6, 18);
+  const now = new Date().toISOString();
+  const aiUserId = `ai_${short}`;
+  const aiUsername = `AI-OPPONENT-${short}`; // PII-free; unique per match so the users.username UNIQUE holds
+  const humanTeamId = `solo_${side.toLowerCase()}_${short}`;
+  const aiTeamId = `solo_${aiSide.toLowerCase()}_${short}`;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // The human's singleton team on their chosen side.
+    db.prepare("INSERT INTO teams (id, name, side, leader_id, is_complete, status, created_at) VALUES (?, ?, ?, ?, 1, 'MATCHED', ?)").run(humanTeamId, humanTeamId, side, userId, now);
+    db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${humanTeamId}`, humanTeamId, userId, now);
+    // The synthetic AI user + its singleton team on ai_side. Plain users/teams/team_members inserts only
+    // (account-schema.ts is untouched): just enough for the roster/MVP/history joins to resolve the AI side.
+    db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'ai', ?)").run(aiUserId, aiUsername, now);
+    db.prepare("INSERT INTO teams (id, name, side, leader_id, is_complete, status, created_at) VALUES (?, ?, ?, ?, 1, 'MATCHED', ?)").run(aiTeamId, aiTeamId, aiSide, aiUserId, now);
+    db.prepare('INSERT INTO team_members (id, team_id, user_id, joined_at) VALUES (?, ?, ?, ?)').run(`tm_${aiTeamId}`, aiTeamId, aiUserId, now);
+    const redTeamId = side === 'RED' ? humanTeamId : aiTeamId;
+    const blueTeamId = side === 'BLUE' ? humanTeamId : aiTeamId;
+    db.prepare("INSERT INTO match_sessions (id, red_team_id, blue_team_id, mode, status, queue_mode, team_size, timer_minutes, ai_side, ai_difficulty, created_at) VALUES (?, ?, ?, 'RANGE', 'ACTIVE', 'SOLO', 1, ?, ?, ?, ?)")
+      .run(sessionId, redTeamId, blueTeamId, SOLO_TIMER_MINUTES, aiSide, difficulty, now);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  recordRangeEvent({ matchId: sessionId, scope: 'ALL', action: 'RANGE_MATCH_PAIRED', userId, details: `solo ${side} vs AI (${difficulty})` });
+  return { kind: 'created', sessionId, aiUserId, aiSide };
+}
+
+export type SoloMatchInfo = { aiSide: Side; difficulty: AiDifficulty; aiUserId: string };
+
+// Returns the AI side, difficulty and synthetic AI user for a SOLO match (null for any other match), so the scorer
+// can build the AiMatchState and attribute the AI's applied actions to that user. The AI user is the single member
+// of the ai_side team.
+export function getSoloMatchInfo(sessionId: string): SoloMatchInfo | null {
+  const db = getDb();
+  const ms = db.prepare("SELECT queue_mode AS queue_mode, ai_side AS ai_side, ai_difficulty AS ai_difficulty, red_team_id AS red_team_id, blue_team_id AS blue_team_id FROM match_sessions WHERE id = ? AND mode = 'RANGE'")
+    .get(sessionId) as { queue_mode: string | null; ai_side: string | null; ai_difficulty: string | null; red_team_id: string | null; blue_team_id: string | null } | undefined;
+  if (ms === undefined || ms.queue_mode !== 'SOLO') return null;
+  const aiSide = ms.ai_side;
+  if (aiSide !== 'RED' && aiSide !== 'BLUE') return null;
+  const aiTeamId = aiSide === 'RED' ? ms.red_team_id : ms.blue_team_id;
+  if (aiTeamId === null) return null;
+  const member = db.prepare('SELECT user_id AS user_id FROM team_members WHERE team_id = ? ORDER BY joined_at, id LIMIT 1').get(aiTeamId) as { user_id: string } | undefined;
+  if (member === undefined) return null;
+  const difficulty: AiDifficulty = ms.ai_difficulty === 'MEDIUM' || ms.ai_difficulty === 'HARD' ? ms.ai_difficulty : 'EASY';
+  return { aiSide, difficulty, aiUserId: member.user_id };
 }

@@ -4,10 +4,11 @@ import { openLocalDatabase as getDb, getActiveRangeMatch, updateRangeMatch, getR
 import { stopMatch } from './orchestrator';
 import { ensureReaperRunning } from './reaper';
 import { VAULT_START_CENTS } from './reports';
-import { containerTransport } from './targetHttp';
+import { containerTransport, patchTargetFile, PATCHABLE_FILES, MAX_PATCH_BYTES, type PatchableFile } from './targetHttp';
 import { CHECKS, EXPLOIT_EVIDENCE, EXPLOIT_IDS, EXPLOIT_PATHS, checkHealth, isFailedLogin, readVaultBalance, type ExploitId, type RequestEvidence, type Transport } from './exploitChecks';
-import { endRangeSession, recordRangeEvent, type EndReason, type StopFn } from './lobby';
+import { endRangeSession, getSoloMatchInfo, recordRangeEvent, type EndReason, type Side, type StopFn } from './lobby';
 import { evaluateForfeit } from './presence';
+import { resolveAiDriver, type AiAction, type AiMatchState } from './aiOpponent';
 export const SCORE_INTERVAL_MS = 5000;
 // Full lockdown: every known exploit check reports blocked on this many consecutive ticks.
 export const LOCKDOWN_TICKS = 3;
@@ -16,7 +17,9 @@ type ScorerGlobal = { timer?: NodeJS.Timeout; state: Map<string, MatchScore>; bu
 // Shared across route bundles so every route sees the same timer and state.
 const g = globalThis as unknown as { __rangeScorer?: ScorerGlobal };
 const scorer: ScorerGlobal = (g.__rangeScorer ??= { state: new Map(), busy: new Set() });
-export type TickDeps = { transport?: (containerId: string) => Transport; stop?: StopFn };
+// `patch` lets a test inject the container patch call (the real one execs inside Docker); it defaults to the same
+// patchTargetFile the Blue patch route uses, so a solo AI patch runs through the identical mechanism.
+export type TickDeps = { transport?: (containerId: string) => Transport; stop?: StopFn; patch?: (containerId: string, file: PatchableFile, content: string) => Promise<{ ok: boolean; error?: string }> };
 export type TickResult =
   | { status: 'inactive' }
   | { status: 'unhealthy' }
@@ -65,6 +68,53 @@ function latestPatcher(sessionId: string): string | undefined {
   const r = getDb().prepare("SELECT user_id FROM audit_logs WHERE action = 'RANGE_PATCH_APPLIED' AND instr(details, ?) = 1 ORDER BY rowid DESC LIMIT 1")
     .get(`[range:${sessionId}:BLUE]`) as { user_id: string } | undefined;
   return r?.user_id;
+}
+// The credit-relevant request tags the Blue-ignored proxy route logs (u/acct/fr/am), so the scorer's own parseRow +
+// credit logic treats a Red AI's proxied request exactly like a human's. Mirrors the proxy route's tag building.
+function proxyTags(path: string, body: unknown): string {
+  const base = path.split('?')[0];
+  const obj = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+  const uTag = base === '/login' && obj !== null && typeof obj.username === 'string' ? ` u=${encodeURIComponent(obj.username.slice(0, 100))}` : '';
+  const frTag = base === '/transfer' && obj !== null && obj.fromId !== undefined ? ` fr=${encodeURIComponent(String(obj.fromId))}` : '';
+  const amTag = base === '/transfer' && obj !== null && obj.amountCents !== undefined ? ` am=${encodeURIComponent(String(obj.amountCents))}` : '';
+  const acctM = /^\/account\/(\d+)/.exec(base);
+  const acctTag = acctM !== null ? ` acct=${encodeURIComponent(acctM[1])}` : '';
+  return `${uTag}${acctTag}${frTag}${amTag}`;
+}
+// Applies the solo AI's returned actions through the SAME mechanisms a human uses, attributed to the synthetic AI
+// user: a patch runs patchTargetFile + a BLUE RANGE_PATCH_APPLIED row (the Blue patch route), an exploit runs the
+// target transport + a RED RANGE_PROXY_REQUEST row (the Red attack console). Each action is validated exactly as the
+// matching route validates it (side gate, patch allowlist/size, origin-form path); an action that fails validation
+// is dropped with no event — there is no privileged bypass. The resulting rows are credited by the normal tick logic.
+async function applyAiActions(sessionId: string, containerId: string, aiUserId: string, aiSide: Side, actions: AiAction[], t: Transport, patch: (containerId: string, file: PatchableFile, content: string) => Promise<{ ok: boolean; error?: string }>): Promise<void> {
+  for (const action of actions) {
+    if (action.kind === 'patch') {
+      if (aiSide !== 'BLUE') continue; // the patch console is Blue-only
+      const file = (PATCHABLE_FILES as readonly string[]).includes(action.file) ? (action.file as PatchableFile) : null;
+      const content = typeof action.content === 'string' ? action.content : '';
+      if (file === null || content === '' || Buffer.byteLength(content) > MAX_PATCH_BYTES) continue;
+      const result = await patch(containerId, file, content).catch(() => ({ ok: false as const }));
+      if (result.ok === false) continue;
+      recordRangeEvent({ matchId: sessionId, scope: 'BLUE', action: 'RANGE_PATCH_APPLIED', userId: aiUserId, details: `patched ${file} (${Buffer.byteLength(content)} bytes), target restarting` });
+    } else if (action.kind === 'exploit') {
+      if (aiSide !== 'RED') continue; // the attack console is Red-only
+      const method = action.method === 'POST' ? 'POST' : action.method === 'GET' ? 'GET' : null;
+      const path = typeof action.path === 'string' ? action.path : '';
+      if (method === null || !/^\/[\x21-\x7e]{0,1999}$/.test(path) || path.startsWith('//')) continue;
+      const tags = proxyTags(path, action.body);
+      let res;
+      try {
+        res = await t(method, path, action.body);
+      } catch {
+        recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: aiUserId, details: `${method} ${path} -> 502${tags}` });
+        continue;
+      }
+      let loginAccountId: unknown;
+      if (path.split('?')[0] === '/login' && res.status === 200) loginAccountId = res.json?.accountId;
+      const meTag = Number.isInteger(loginAccountId) ? ` me=${loginAccountId}` : '';
+      recordRangeEvent({ matchId: sessionId, scope: 'RED', action: 'RANGE_PROXY_REQUEST', userId: aiUserId, details: `${method} ${path} -> ${res.status}${tags}${meTag}` });
+    }
+  }
 }
 export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise<TickResult> {
   const stop = deps.stop ?? defaultStop;
@@ -159,6 +209,15 @@ export async function scoreTick(sessionId: string, deps: TickDeps = {}): Promise
     await endRangeSession(sessionId, 'lockdown', stop);
     scorer.state.delete(sessionId);
     return { status: 'ended', reason: 'lockdown' };
+  }
+  // Solo match only: ask the registered AI driver (or the no-op default) for actions and apply them through the
+  // same mechanisms a human uses. Their rows are credited by the normal logic on the next tick. Non-solo matches
+  // are untouched: getSoloMatchInfo returns null for them and nothing below runs.
+  const solo = getSoloMatchInfo(sessionId);
+  if (solo !== null) {
+    const aiState: AiMatchState = { matchId: sessionId, aiSide: solo.aiSide, difficulty: solo.difficulty, vaultCents: vault, exploitsOpen: landed, patchableFiles: [...PATCHABLE_FILES] };
+    const actions = await resolveAiDriver(sessionId).act(aiState);
+    if (Array.isArray(actions) && actions.length > 0) await applyAiActions(sessionId, rtm.container_id, solo.aiUserId, solo.aiSide, actions, t, deps.patch ?? patchTargetFile);
   }
   return { status: 'scored', vault, landed, blocked };
 }
